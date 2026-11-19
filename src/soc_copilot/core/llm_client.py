@@ -35,11 +35,18 @@ def _strip_invisible_unicode(text: str) -> str:
     )
 
 
+def _find_cached(text: str, needle: str, start: int, cached: int) -> int:
+    """Return the first index of needle at or after start using a monotonically advancing cache."""
+    if cached == -1 or cached >= start:
+        return cached
+    return text.find(needle, start)
+
+
 def _neutralize_xml_tags_linear(text: str) -> str:
     """Neutralize XML/HTML tags, comments, CDATA, PIs, and declarations in strictly O(L) linear time.
 
-    Caches absence of closing delimiters ('-->', ']]>', '?>', '>') so unclosed openers never
-    trigger quadratic O(N^2) rescanning to end-of-string.
+    Uses monotonically advancing delimiter caches so unclosed openers never trigger O(N^2) rescanning,
+    and never scans across line breaks or double quotes so JSON/multi-line payloads cannot be swallowed.
     """
     n = len(text)
     if "<" not in text:
@@ -47,10 +54,13 @@ def _neutralize_xml_tags_linear(text: str) -> str:
 
     out: list[str] = []
     pos = 0
-    has_comment_end = True
-    has_cdata_end = True
-    has_pi_end = True
-    has_gt = True
+    next_comment_end = 0
+    next_cdata_end = 0
+    next_pi_end = 0
+    next_gt = 0
+    next_nl = 0
+    next_cr = 0
+    next_quote = 0
 
     while pos < n:
         idx = text.find("<", pos)
@@ -60,54 +70,57 @@ def _neutralize_xml_tags_linear(text: str) -> str:
         if idx > pos:
             out.append(text[pos:idx])
 
+        next_nl = _find_cached(text, "\n", idx + 1, next_nl)
+        next_cr = _find_cached(text, "\r", idx + 1, next_cr)
+        next_quote = _find_cached(text, '"', idx + 1, next_quote)
+        bound = n
+        if next_nl != -1 and next_nl < bound:
+            bound = next_nl
+        if next_cr != -1 and next_cr < bound:
+            bound = next_cr
+        if next_quote != -1 and next_quote < bound:
+            bound = next_quote
+
         # 1. XML/HTML comments: <!-- ... --> or unclosed <!--
         if text.startswith("<!--", idx):
-            if has_comment_end:
-                end = text.find("-->", idx + 4)
-                if end != -1:
-                    out.append("[STRIPPED_XML_TAG]")
-                    pos = end + 3
-                    continue
-                has_comment_end = False
+            next_comment_end = _find_cached(text, "-->", idx + 4, next_comment_end)
+            if next_comment_end != -1 and next_comment_end < bound:
+                out.append("[STRIPPED_XML_TAG]")
+                pos = next_comment_end + 3
+                continue
             out.append("[STRIPPED_XML_TAG]")
             pos = idx + 4
             continue
 
         # 2. CDATA sections: <![CDATA[ ... ]]> or unclosed <![CDATA[
         if text[idx : idx + 9].lower() == "<![cdata[":
-            if has_cdata_end:
-                end = text.find("]]>", idx + 9)
-                if end != -1:
-                    out.append("[STRIPPED_XML_TAG]")
-                    pos = end + 3
-                    continue
-                has_cdata_end = False
+            next_cdata_end = _find_cached(text, "]]>", idx + 9, next_cdata_end)
+            if next_cdata_end != -1 and next_cdata_end < bound:
+                out.append("[STRIPPED_XML_TAG]")
+                pos = next_cdata_end + 3
+                continue
             out.append("[STRIPPED_XML_TAG]")
             pos = idx + 9
             continue
 
         # 3. Processing instructions: <? ... ?> or unclosed <?
         if text.startswith("<?", idx):
-            if has_pi_end:
-                end = text.find("?>", idx + 2)
-                if end != -1:
-                    out.append("[STRIPPED_XML_TAG]")
-                    pos = end + 2
-                    continue
-                has_pi_end = False
+            next_pi_end = _find_cached(text, "?>", idx + 2, next_pi_end)
+            if next_pi_end != -1 and next_pi_end < bound:
+                out.append("[STRIPPED_XML_TAG]")
+                pos = next_pi_end + 2
+                continue
             out.append("[STRIPPED_XML_TAG]")
             pos = idx + 2
             continue
 
         # 4. Declarations: <! ... > or unclosed <!
         if text.startswith("<!", idx):
-            if has_gt:
-                end = text.find(">", idx + 2)
-                if end != -1:
-                    out.append("[STRIPPED_XML_TAG]")
-                    pos = end + 1
-                    continue
-                has_gt = False
+            next_gt = _find_cached(text, ">", idx + 2, next_gt)
+            if next_gt != -1 and next_gt < bound:
+                out.append("[STRIPPED_XML_TAG]")
+                pos = next_gt + 1
+                continue
             out.append("[STRIPPED_XML_TAG]")
             pos = idx + 2
             continue
@@ -115,24 +128,22 @@ def _neutralize_xml_tags_linear(text: str) -> str:
         # 5. Opening/closing tags including whitespace before '/' (e.g. "< /untrusted_telemetry>")
         #    and Unicode/homoglyph tag names (e.g. "<\u0455ystem>") or unclosed tags ("</untrusted_telemetry")
         j = idx + 1
-        while j < n and text[j].isspace():
+        while j < bound and text[j].isspace():
             j += 1
 
-        is_closing_slash = j < n and text[j] == "/"
-        is_tag_start = j < n and (text[j].isalpha() or text[j] in "_|")
+        is_closing_slash = j < bound and text[j] == "/"
+        is_tag_start = j < bound and (text[j].isalpha() or text[j] in "_|")
         if is_closing_slash or is_tag_start:
-            if has_gt:
-                end = text.find(">", j)
-                if end != -1:
-                    out.append("[STRIPPED_XML_TAG]")
-                    pos = end + 1
-                    continue
-                has_gt = False
-            # Unclosed tag: consume '<', optional whitespace + '/', optional whitespace, and tag name chars
+            next_gt = _find_cached(text, ">", j, next_gt)
+            if next_gt != -1 and next_gt < bound:
+                out.append("[STRIPPED_XML_TAG]")
+                pos = next_gt + 1
+                continue
+            # Unclosed tag: consume '<', optional whitespace + '/', optional whitespace, and tag name chars up to bound
             k = j + 1 if is_closing_slash else j
-            while k < n and text[k].isspace():
+            while k < bound and text[k].isspace():
                 k += 1
-            while k < n and (text[k].isalnum() or text[k] in "_|-:"):
+            while k < bound and (text[k].isalnum() or text[k] in "_|-:"):
                 k += 1
             out.append("[STRIPPED_XML_TAG]")
             pos = max(k, idx + 1)
@@ -143,6 +154,25 @@ def _neutralize_xml_tags_linear(text: str) -> str:
         pos = idx + 1
 
     return "".join(out)
+
+
+def _sanitize_untrusted_str(text: str) -> str:
+    """Normalize NFKC, strip invisible Unicode format chars, and neutralize XML tags in one string."""
+    return _neutralize_xml_tags_linear(_strip_invisible_unicode(text))
+
+
+def _sanitize_json_tree(value: Any) -> Any:
+    """Recursively sanitize string leaves/keys prior to JSON serialization so NFKC/XML stripping cannot break JSON."""
+    if isinstance(value, str):
+        return _sanitize_untrusted_str(value)
+    if isinstance(value, list):
+        return [_sanitize_json_tree(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            (_sanitize_untrusted_str(k) if isinstance(k, str) else k): _sanitize_json_tree(v)
+            for k, v in value.items()
+        }
+    return value
 
 
 def build_soc_system_prompt() -> str:
@@ -201,9 +231,21 @@ class LocalLLMClient:
 
     @staticmethod
     def wrap_untrusted_telemetry(payload: str) -> str:
-        """Normalize Unicode, strip invisible format chars and XML fence-escape tags in O(L), and fence inside <untrusted_telemetry>."""
-        normalized = _strip_invisible_unicode(payload).strip()
-        cleaned = _neutralize_xml_tags_linear(normalized)
+        """Normalize Unicode, strip invisible format chars and XML fence-escape tags in O(L), and fence inside <untrusted_telemetry>.
+
+        When payload is a JSON object or array, sanitizes every string field prior to re-serializing
+        with ensure_ascii=True so NFKC folding and XML stripping cannot break JSON structure.
+        """
+        stripped = payload.strip()
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            parsed = None
+
+        if isinstance(parsed, (dict, list)):
+            cleaned = json.dumps(_sanitize_json_tree(parsed), indent=2, ensure_ascii=True)
+        else:
+            cleaned = _neutralize_xml_tags_linear(_strip_invisible_unicode(stripped))
         return f"<untrusted_telemetry>\n{cleaned}\n</untrusted_telemetry>"
 
     @staticmethod

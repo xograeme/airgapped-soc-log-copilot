@@ -8,12 +8,14 @@ import subprocess
 import pytest
 
 from soc_copilot.core.sanitizer import LogSanitizer
-from soc_copilot.parser import MAX_LINE_LENGTH, parse_auth_log, parse_pcap_or_tsv
+from soc_copilot.parser import EPOCH_RE, MAX_LINE_LENGTH, parse_auth_log, parse_pcap_or_tsv
+
+SAMPLE_DATA_DIR = Path(__file__).resolve().parent.parent / "sample_data"
 
 
 def test_parse_ssh_bruteforce_auth_log() -> None:
     sanitizer = LogSanitizer()
-    windows = parse_auth_log(Path("sample_data/ssh_bruteforce_auth.log"), sanitizer, threshold=5)
+    windows = parse_auth_log(SAMPLE_DATA_DIR / "ssh_bruteforce_auth.log", sanitizer, threshold=5)
 
     assert len(windows) == 1
     win = windows[0]
@@ -45,7 +47,7 @@ def test_parse_ssh_bruteforce_auth_log() -> None:
 
 def test_parse_sudo_escalation_auth_log() -> None:
     sanitizer = LogSanitizer()
-    windows = parse_auth_log(Path("sample_data/sudo_escalation_auth.log"), sanitizer, threshold=5)
+    windows = parse_auth_log(SAMPLE_DATA_DIR / "sudo_escalation_auth.log", sanitizer, threshold=5)
 
     assert len(windows) == 1
     win = windows[0]
@@ -72,7 +74,7 @@ def test_parse_sudo_escalation_auth_log() -> None:
 
 def test_parse_portscan_tshark_tsv() -> None:
     sanitizer = LogSanitizer()
-    windows = parse_pcap_or_tsv(Path("sample_data/portscan_tshark.tsv"), sanitizer, threshold=10)
+    windows = parse_pcap_or_tsv(SAMPLE_DATA_DIR / "portscan_tshark.tsv", sanitizer, threshold=10)
 
     assert len(windows) == 1
     win = windows[0]
@@ -91,7 +93,7 @@ def test_parse_portscan_tshark_tsv() -> None:
 
 def test_parse_auth_log_threshold_filtering() -> None:
     windows = parse_auth_log(
-        Path("sample_data/sudo_escalation_auth.log"),
+        SAMPLE_DATA_DIR / "sudo_escalation_auth.log",
         LogSanitizer(),
         threshold=9,
     )
@@ -115,7 +117,7 @@ def test_parse_auth_log_malformed_lines_and_300_char_truncation(tmp_path: Path) 
     assert len(windows) == 1
     assert windows[0].event_count == 3
     for sample in windows[0].sample_sanitized_lines:
-        assert len(sample) <= MAX_LINE_LENGTH + 20  # accounting for token replacement
+        assert len(sample) <= MAX_LINE_LENGTH
 
 
 def test_parse_pcap_or_tsv_malformed_rows_and_boolean_flags(tmp_path: Path) -> None:
@@ -143,7 +145,7 @@ def test_parse_pcap_invokes_tshark_and_supports_companion_fallback(
 ) -> None:
     pcap_file = tmp_path / "portscan.pcap"
     pcap_file.write_bytes(b"\xd4\xc3\xb2\xa1")
-    tsv_text = Path("sample_data/portscan_tshark.tsv").read_text(encoding="utf-8")
+    tsv_text = (SAMPLE_DATA_DIR / "portscan_tshark.tsv").read_text(encoding="utf-8")
 
     mock_run = MagicMock()
     mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout=tsv_text, stderr="")
@@ -153,13 +155,16 @@ def test_parse_pcap_invokes_tshark_and_supports_companion_fallback(
     assert len(windows) == 1
     assert windows[0].event_count == 20
     assert mock_run.call_args.kwargs["shell"] is False
+    assert mock_run.call_args.kwargs["encoding"] == "utf-8"
+    assert mock_run.call_args.kwargs["errors"] == "replace"
 
-    # Now simulate tshark missing and verify companion .tsv fallback works automatically
+    # Now simulate tshark missing and verify companion .tsv fallback emits RuntimeWarning
     companion_tsv = tmp_path / "portscan.tsv"
     companion_tsv.write_text(tsv_text, encoding="utf-8")
     mock_run.side_effect = FileNotFoundError("tshark not found")
 
-    fallback_windows = parse_pcap_or_tsv(pcap_file, LogSanitizer(), threshold=10)
+    with pytest.warns(RuntimeWarning, match="falling back to companion TSV"):
+        fallback_windows = parse_pcap_or_tsv(pcap_file, LogSanitizer(), threshold=10)
     assert len(fallback_windows) == 1
     assert fallback_windows[0].event_count == 20
 
@@ -662,3 +667,48 @@ def test_unicode_homoglyph_and_combining_mark_injections_caught_in_parser_presca
     assert len(w_tsv) == 1
     assert w_tsv[0].log_injection_detected is True
     assert s_tsv.injection_detected is True
+
+
+def test_hostname_matching_timestamp_token_and_unmatched_lines_do_not_pollute_vault(
+    tmp_path: Path,
+) -> None:
+    log_file = tmp_path / "host_collision.log"
+    log_file.write_text(
+        "not a syslog line at all\n"
+        "Nov 05 03:00:00 ignored-cron-host CRON[12]: (root) CMD (/usr/bin/true)\n"
+        "Nov 05 03:00:01 Nov sshd[10]: Failed password for invalid user alice from 203.0.113.50 port 40001 ssh2\n",
+        encoding="utf-8",
+    )
+    sanitizer = LogSanitizer()
+    windows = parse_auth_log(log_file, sanitizer, threshold=1)
+    assert len(windows) == 1
+    # Timestamp 'Nov' is preserved while hostname 'Nov' is tokenized
+    assert windows[0].sample_sanitized_lines[0].startswith("Nov 05 03:00:01 [HOST_1] sshd[10]:")
+    # Unmatched lines must not pollute the token vault with unknown-host or ignored hosts
+    assert "unknown-host" not in sanitizer.real_to_token
+    assert "ignored-cron-host" not in sanitizer.real_to_token
+
+
+def test_sshd_session_failed_publickey_and_keyboard_interactive_are_parsed(
+    tmp_path: Path,
+) -> None:
+    log_file = tmp_path / "modern_openssh.log"
+    log_file.write_text(
+        "Nov 05 03:00:01 gc-srv01 sshd-session[101]: Failed publickey for invalid user ghost from 203.0.113.60 port 40001 ssh2\n"
+        "Nov 05 03:00:02 gc-srv01 sshd-session[102]: Failed publickey for dev_alex from 203.0.113.60 port 40002 ssh2\n"
+        "Nov 05 03:00:03 gc-srv01 sshd-session[103]: Accepted keyboard-interactive/pam for dev_alex from 203.0.113.60 port 40003 ssh2\n",
+        encoding="utf-8",
+    )
+    windows = parse_auth_log(log_file, LogSanitizer(), threshold=3)
+    assert len(windows) == 1
+    assert windows[0].event_count == 3
+    assert windows[0].event_breakdown == {
+        "SSH_FAILED_INVALID_USER": 1,
+        "SSH_FAILED_PASSWORD": 1,
+        "SSH_ACCEPTED_LOGIN": 1,
+    }
+
+
+def test_epoch_regex_rejects_trailing_newline() -> None:
+    assert EPOCH_RE.match("1730777000.1") is not None
+    assert EPOCH_RE.match("1730777000.1\n") is None

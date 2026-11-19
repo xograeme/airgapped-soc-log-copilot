@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 from dataclasses import replace
 from datetime import datetime, timezone
+import ipaddress
+import os
 from pathlib import Path
-import sys
+import re
 import sqlite3
+import sys
 from typing import Protocol, Sequence
 
 from rich.console import Console
@@ -22,6 +25,8 @@ from soc_copilot.core.llm_client import LocalLLMClient
 from soc_copilot.core.sanitizer import LogSanitizer
 from soc_copilot.models import (
     MITRE_CATALOG,
+    SAFE_ACCOUNT_RE,
+    THIS_NETWORK_IPV4,
     AllowedAction,
     AllowedMitreID,
     AnomalyWindow,
@@ -32,16 +37,18 @@ from soc_copilot.models import (
 from soc_copilot.parser import parse_auth_log, parse_pcap_or_tsv
 
 
-def _configure_utf8_console() -> Console:
+def _configure_utf8_stdio() -> None:
     """Ensure UTF-8 output on Windows PowerShell (cp1252) and WSL2 terminals."""
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    if hasattr(sys.stderr, "reconfigure"):
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    return Console()
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
 
 
-console = _configure_utf8_console()
+console = Console()
 
 
 def _is_syn_port_scan(window: AnomalyWindow) -> bool:
@@ -67,14 +74,32 @@ def _ip_block_unsafe(window: AnomalyWindow) -> bool:
     )
 
 
+def _is_blockable_ipv4(ip_str: str) -> bool:
+    """Return True when ip_str is a valid non-reserved, non-loopback IPv4 address safe for UFW."""
+    try:
+        ip_obj = ipaddress.IPv4Address(ip_str)
+    except ipaddress.AddressValueError:
+        return False
+    return not (
+        ip_obj.is_loopback
+        or ip_obj.is_unspecified
+        or ip_obj in THIS_NETWORK_IPV4
+        or ip_obj.is_multicast
+        or ip_obj.is_link_local
+        or ip_obj.is_reserved
+        or str(ip_obj) == "255.255.255.255"
+    )
+
+
 def _lockable_user_tokens(window: AnomalyWindow, sanitizer: LogSanitizer) -> list[str]:
-    """Return [USER_N] tokens that resolve to a non-root account (safe LOCK_USER candidates)."""
+    """Return [USER_N] tokens that resolve to a safe, non-root account (LOCK_USER candidates)."""
     return [
         t
         for t in window.target_user_tokens
         if t.startswith("[USER_")
         and (u := sanitizer.resolve_token(t))
         and u.lower() != "root"
+        and SAFE_ACCOUNT_RE.match(u) is not None
     ]
 
 
@@ -112,9 +137,13 @@ def build_triage_brief(
             chosen_token = "NONE"
             resolved_target = "NONE"
         else:
-            resolved_target = sanitizer.resolve_token(chosen_token) or ""
-            if not resolved_target:
-                # When offending_ip_token is [UNKNOWN_SESSION_IP], prefer locking a valid user or monitoring
+            candidate_ip = sanitizer.resolve_token(chosen_token) or ""
+            if _is_blockable_ipv4(candidate_ip):
+                resolved_target = candidate_ip
+            else:
+                # When offending_ip_token is [UNKNOWN_SESSION_IP] or resolves to an un-blockable
+                # address (e.g. loopback 127.0.0.1, link-local, or IPv6), prefer locking a valid
+                # non-root user if available, otherwise fall back to passive monitoring.
                 clean_users = _lockable_user_tokens(window, sanitizer)
                 if clean_users:
                     action = "LOCK_USER"
@@ -132,35 +161,18 @@ def build_triage_brief(
         elif clean_users:
             chosen_token = clean_users[0]
             resolved_target = sanitizer.resolve_token(chosen_token) or ""
-        elif _ip_block_unsafe(window):
-            action = "MONITOR_ONLY"
-            chosen_token = "NONE"
-            resolved_target = "NONE"
         else:
-            action = "BLOCK_IP"
-            chosen_token = window.offending_ip_token
-            resolved_target = sanitizer.resolve_token(chosen_token) or "0.0.0.0"
-
-    try:
-        remediation_cmd = build_ufw_remediation(action, resolved_target, incident_id=incident_id)
-    except ValueError:
-        # Fallback to blocking the offending IP if LOCK_USER targeted an invalid user
-        if _ip_block_unsafe(window):
-            action = "MONITOR_ONLY"
-            chosen_token = "NONE"
-            resolved_target = "NONE"
-            remediation_cmd = build_ufw_remediation("MONITOR_ONLY", "NONE", incident_id=incident_id)
-        else:
-            action = "BLOCK_IP"
-            chosen_token = window.offending_ip_token
-            resolved_target = sanitizer.resolve_token(chosen_token) or "0.0.0.0"
-            try:
-                remediation_cmd = build_ufw_remediation(action, resolved_target, incident_id=incident_id)
-            except ValueError:
+            candidate_ip = sanitizer.resolve_token(window.offending_ip_token) or ""
+            if not _ip_block_unsafe(window) and _is_blockable_ipv4(candidate_ip):
+                action = "BLOCK_IP"
+                chosen_token = window.offending_ip_token
+                resolved_target = candidate_ip
+            else:
                 action = "MONITOR_ONLY"
                 chosen_token = "NONE"
                 resolved_target = "NONE"
-                remediation_cmd = build_ufw_remediation("MONITOR_ONLY", "NONE", incident_id=incident_id)
+
+    remediation_cmd = build_ufw_remediation(action, resolved_target, incident_id=incident_id)
 
     mitre_meta = MITRE_CATALOG[assessment.mitre_attack_id]
     summary = assessment.attack_summary.strip()
@@ -301,6 +313,34 @@ def _escape_md_cell(value: str) -> str:
     )
 
 
+def _sanitize_md_prose(value: str) -> str:
+    """Neutralize raw HTML and Markdown image/link/heading/fence injection without mangling normal prose."""
+    cleaned = re.sub(r"[\r\n]+", " ", value).strip()
+    cleaned = cleaned.replace("<", "&lt;").replace(">", "&gt;")
+    cleaned = cleaned.replace("```", "'''")
+    cleaned = cleaned.replace("![", "\\![")
+    cleaned = cleaned.replace("](", "]\\(")
+    cleaned = re.sub(r"^(#+)(?=\s|$)", r"\\\1", cleaned)
+    return cleaned
+
+
+def _write_private_markdown(path: Path, content: str) -> None:
+    """Write an exported Markdown report with owner-only (0o600) permissions on POSIX."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        fh = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+    except Exception:
+        os.close(fd)
+        raise
+    with fh:
+        fh.write(content)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 def format_markdown_report(
     windows: Sequence[AnomalyWindow],
     briefs: Sequence[TriageBrief],
@@ -310,6 +350,8 @@ def format_markdown_report(
 ) -> str:
     """Format TriageBriefs (or dry-run AnomalyWindows) and the token vault into Markdown."""
     ts_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    safe_host = _escape_md_cell(ollama_host)
+    safe_model = _escape_md_cell(model_name)
     lines = [
         "# Air-Gapped SOC Log & PCAP Copilot — Incident Triage Report",
         "",
@@ -318,8 +360,8 @@ def format_markdown_report(
         "",
         f"- **Generated:** `{ts_utc}`",
         "- **Classification / Handling:** `LOCAL-ONLY / PROTECTED B EQUIVALENT`",
-        f"- **Inference Endpoint:** `{ollama_host}` (Loopback Air-Gap Enforced)",
-        f"- **Local Model:** `{model_name}` (`temperature=0.0`, Grammar-Constrained JSON Schema)",
+        f"- **Inference Endpoint:** `{safe_host}` (Loopback Air-Gap Enforced)",
+        f"- **Local Model:** `{safe_model}` (`temperature=0.0`, Grammar-Constrained JSON Schema)",
         "- **Compliance Alignment:** CCCS `ITSP.80.101`, `ITSP.10.033 / ITSG-33` (`AU-2`, `AU-3`, `AU-6`, `AU-9`, `SI-4`, `SI-12`), TBS *Guide on Generative AI* (FASTER)",
         "",
     ]
@@ -332,7 +374,7 @@ def format_markdown_report(
             safe_json = win.model_dump_json(indent=2).replace("```", "\\u0060\\u0060\\u0060")
             lines.extend(
                 [
-                    f"### Window #{idx} (`{win.source_type}` — `{win.offending_ip_token}`)",
+                    f"### Window #{idx} (`{_escape_md_cell(win.source_type)}` — `{_escape_md_cell(win.offending_ip_token)}`)",
                     "```json",
                     safe_json,
                     "```",
@@ -341,9 +383,19 @@ def format_markdown_report(
             )
 
     for brief in briefs:
+        safe_incident_id = _escape_md_cell(brief.incident_id)
+        safe_mitre_id = _escape_md_cell(brief.mitre_attack_id)
+        safe_mitre_name = _escape_md_cell(brief.mitre_name)
+        safe_mitre_tactic = _escape_md_cell(brief.mitre_tactic)
+        safe_confidence = _escape_md_cell(brief.confidence)
+        safe_target_token = _escape_md_cell(brief.target_token)
+        safe_resolved_target = _escape_md_cell(brief.resolved_target)
+        safe_action = _escape_md_cell(brief.recommended_action)
+        safe_summary = _sanitize_md_prose(brief.attack_summary)
+        safe_cmd = brief.ufw_remediation_command.replace("```", "'''")
         lines.extend(
             [
-                f"## Incident `{brief.incident_id}` — {brief.mitre_attack_id}: {brief.mitre_name}",
+                f"## Incident `{safe_incident_id}` — {safe_mitre_id}: {safe_mitre_name}",
                 "",
             ]
         )
@@ -370,21 +422,21 @@ def format_markdown_report(
             [
                 "| Field | Value |",
                 "| :--- | :--- |",
-                f"| **Incident ID** | `{brief.incident_id}` |",
-                f"| **MITRE ATT&CK ID** | [`{brief.mitre_attack_id}`]({brief.mitre_url}) — {brief.mitre_name} |",
-                f"| **Tactic** | {brief.mitre_tactic} |",
-                f"| **Severity Score** | **{brief.severity_score}/10** (Confidence: {brief.confidence}) |",
+                f"| **Incident ID** | `{safe_incident_id}` |",
+                f"| **MITRE ATT&CK ID** | [`{safe_mitre_id}`]({brief.mitre_url}) — {safe_mitre_name} |",
+                f"| **Tactic** | {safe_mitre_tactic} |",
+                f"| **Severity Score** | **{brief.severity_score}/10** (Confidence: {safe_confidence}) |",
                 f"| **Correlated Events** | {brief.event_count} |",
-                f"| **Target (Token -> Local Resolution)** | `{brief.target_token}` -> `{brief.resolved_target}` |",
-                f"| **Recommended Action** | `{brief.recommended_action}` |",
+                f"| **Target (Token -> Local Resolution)** | `{safe_target_token}` -> `{safe_resolved_target}` |",
+                f"| **Recommended Action** | `{safe_action}` |",
                 f"| **OWASP LLM01 Alert** | `{brief.log_injection_alert}` |",
                 "",
                 "### Executive Attack Summary",
-                f"{brief.attack_summary}",
+                f"{safe_summary}",
                 "",
                 "### Deterministic Containment Command (Human-in-the-Loop Advisory)",
                 "```bash",
-                f"{brief.ufw_remediation_command}",
+                f"{safe_cmd}",
                 "```",
                 "",
             ]
@@ -392,7 +444,7 @@ def format_markdown_report(
         if brief.recommended_action == "LOCK_USER":
             lines.extend(
                 [
-                    f"> **SSH Public-Key & Session Caveat (`LOCK_USER`):** `sudo usermod -L {brief.resolved_target}` only locks the `/etc/shadow` password hash (`!` prefix) and does **not** block SSH public-key authentication (`~/.ssh/authorized_keys`) or terminate active TTY sessions. To fully contain key-authenticated accounts, pair with `sudo chage -E 0 {brief.resolved_target}`, revoke/comment `~/.ssh/authorized_keys`, and terminate active sessions (`sudo loginctl terminate-user {brief.resolved_target}`).",
+                    f"> **SSH Public-Key & Session Caveat (`LOCK_USER`):** `sudo usermod -L {safe_resolved_target}` only locks the `/etc/shadow` password hash (`!` prefix) and does **not** block SSH public-key authentication (`~/.ssh/authorized_keys`) or terminate active TTY sessions. To fully contain key-authenticated accounts, pair with `sudo chage -E 0 {safe_resolved_target}`, revoke/comment `~/.ssh/authorized_keys`, and terminate active sessions (`sudo loginctl terminate-user {safe_resolved_target}`).",
                     "",
                 ]
             )
@@ -508,12 +560,11 @@ def run_pipeline(
         out_console.print(vault_table)
 
         if export_md is not None:
-            md_path = Path(export_md)
-            md_path.parent.mkdir(parents=True, exist_ok=True)
-            md_path.write_text(
-                format_markdown_report(windows, [], sanitizer, model_name=cfg.ollama_model, ollama_host=cfg.ollama_host),
-                encoding="utf-8",
-                newline="\n",
+            _write_private_markdown(
+                Path(export_md),
+                format_markdown_report(
+                    windows, [], sanitizer, model_name=cfg.ollama_model, ollama_host=cfg.ollama_host
+                ),
             )
         return windows, [], sanitizer
 
@@ -597,14 +648,11 @@ def run_pipeline(
         )
 
     if export_md is not None:
-        md_path = Path(export_md)
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text(
+        _write_private_markdown(
+            Path(export_md),
             format_markdown_report(
                 windows, briefs, sanitizer, model_name=cfg.ollama_model, ollama_host=cfg.ollama_host
             ),
-            encoding="utf-8",
-            newline="\n",
         )
 
     return windows, briefs, sanitizer
@@ -650,10 +698,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     try:
         args = parse_args(argv)
         cfg = load_config()
-        if args.model:
+        if args.model is not None:
             cfg = replace(cfg, ollama_model=args.model)
         if args.escalate_threshold is not None:
             cfg = replace(cfg, escalate_threshold=args.escalate_threshold)
@@ -669,7 +718,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
     except (FileNotFoundError, ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
-        console.print(f"[bold red]Error:[/bold red] {escape(str(exc))}")
+        Console(stderr=True).print(f"[bold red]Error:[/bold red] {escape(str(exc))}")
         return 1
 
 

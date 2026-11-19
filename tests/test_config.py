@@ -5,6 +5,23 @@ import pytest
 
 from soc_copilot.core.config import AppConfig, load_config
 
+_CONFIG_ENV_VARS = (
+    "OLLAMA_HOST",
+    "OLLAMA_MODEL",
+    "OLLAMA_NUM_CTX",
+    "DB_PATH",
+    "ALERT_THRESHOLD",
+    "LLM_TIMEOUT_SECONDS",
+    "ESCALATE_THRESHOLD",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_config_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Clear config environment variables so tests do not depend on live os.environ."""
+    for var in _CONFIG_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
 
 def test_default_config_is_valid() -> None:
     cfg = AppConfig()
@@ -38,16 +55,23 @@ def test_non_loopback_host_raises_value_error(external_url: str) -> None:
 def test_load_config_from_env_file(tmp_path: Path) -> None:
     env_file = tmp_path / ".env.test"
     env_file.write_text(
-        "OLLAMA_HOST=http://127.0.0.1:11434\n"
-        "OLLAMA_MODEL=llama3.1:latest\n"
-        "OLLAMA_NUM_CTX=4096\n"
+        "OLLAMA_HOST=http://localhost:11435\n"
+        "OLLAMA_MODEL=mistral:7b\n"
+        "OLLAMA_NUM_CTX=8192\n"
         "DB_PATH=custom_audit.db\n"
         "ALERT_THRESHOLD=3\n"
+        "LLM_TIMEOUT_SECONDS=90\n"
+        "ESCALATE_THRESHOLD=8\n",
+        encoding="utf-8",
     )
     cfg = load_config(env_file)
-    assert cfg.ollama_model == "llama3.1:latest"
+    assert cfg.ollama_host == "http://localhost:11435"
+    assert cfg.ollama_model == "mistral:7b"
+    assert cfg.ollama_num_ctx == 8192
     assert cfg.db_path == Path("custom_audit.db")
     assert cfg.alert_threshold == 3
+    assert cfg.llm_timeout_seconds == 90
+    assert cfg.escalate_threshold == 8
 
 
 @pytest.mark.parametrize(
@@ -129,3 +153,13 @@ def test_load_config_env_precedence_bare_keys_and_no_global_mutation(
     cfg_override = load_config(env_file, override=True)
     assert cfg_override.ollama_model == "from_dotenv"
     assert cfg_override.db_path == Path("env_audit.db")
+
+
+def test_ollama_model_whitespace_is_stripped(tmp_path: Path) -> None:
+    cfg = AppConfig(ollama_model="  llama3.1:latest  ")
+    assert cfg.ollama_model == "llama3.1:latest"
+
+    env_file = tmp_path / ".env.space"
+    env_file.write_text('OLLAMA_MODEL="  qwen2.5:7b  "\n', encoding="utf-8")
+    loaded = load_config(env_file)
+    assert loaded.ollama_model == "qwen2.5:7b"

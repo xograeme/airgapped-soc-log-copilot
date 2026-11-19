@@ -26,11 +26,32 @@ class AuditLogger:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.run_id: str = run_id if run_id is not None else uuid.uuid4().hex
+        self._ensure_private_file(self.db_path)
         self.init_db()
+        self._restrict_companion_files()
+
+    @staticmethod
+    def _ensure_private_file(path: Path) -> None:
+        """Pre-create path with 0o600 permissions before opening to avoid POSIX creation races."""
         try:
-            os.chmod(self.db_path, 0o600)
+            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            os.close(fd)
         except OSError:
             pass
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+    def _restrict_companion_files(self) -> None:
+        """Apply owner-only 0o600 permissions to SQLite WAL/SHM companion files when present."""
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{self.db_path}{suffix}")
+            if sidecar.exists():
+                try:
+                    os.chmod(sidecar, 0o600)
+                except OSError:
+                    pass
 
     def _connect(self, *, autocommit: bool = False) -> sqlite3.Connection:
         conn = sqlite3.connect(
@@ -166,8 +187,10 @@ class AuditLogger:
                 )
                 conn.execute("COMMIT")
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
+            self._restrict_companion_files()
 
     def save_token_mappings(
         self,
@@ -209,8 +232,10 @@ class AuditLogger:
                     )
                 conn.execute("COMMIT")
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
+            self._restrict_companion_files()
 
     def resolve_audit_token(
         self,
@@ -353,10 +378,12 @@ class AuditLogger:
                 )
                 row_id = int(cursor.lastrowid or 0)
                 conn.execute("COMMIT")
-                return row_id
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
+            self._restrict_companion_files()
+        return row_id
 
     def fetch_recent_events(
         self,
@@ -384,8 +411,14 @@ class AuditLogger:
         self,
         record_id: int,
         expected_input: str | None = None,
+        *,
+        allow_legacy_unhashed: bool = False,
     ) -> bool:
-        """Verify input_hash, full-row record_hash, and prev_hash chain linkage for an audit record (AU-9)."""
+        """Verify input_hash, full-row record_hash, and prev_hash chain linkage for an audit record (AU-9).
+
+        Fails closed when ``record_hash`` is empty unless ``allow_legacy_unhashed=True`` is
+        explicitly requested for pre-migration legacy records.
+        """
         with closing(self._connect()) as conn:
             row = conn.execute(
                 """
@@ -408,7 +441,69 @@ class AuditLogger:
                 return False
 
             stored_record_hash = str(row["record_hash"])
-            if stored_record_hash:
+            if not stored_record_hash:
+                return bool(allow_legacy_unhashed)
+
+            expected_record_hash = self.compute_record_hash(
+                run_id=str(row["run_id"]),
+                timestamp=str(row["timestamp"]),
+                project=str(row["project"]),
+                event_type=str(row["event_type"]),
+                input_hash=str(row["input_hash"]),
+                risk_score=int(row["risk_score"]),
+                action_taken=str(row["action_taken"]),
+                details_json=str(row["details_json"]),
+                prev_hash=str(row["prev_hash"]),
+            )
+            if stored_record_hash != expected_record_hash:
+                return False
+
+            prev_row = conn.execute(
+                "SELECT record_hash FROM audit_events WHERE id < ? ORDER BY id DESC LIMIT 1",
+                (int(row["id"]),),
+            ).fetchone()
+            expected_prev = (
+                str(prev_row["record_hash"])
+                if prev_row is not None and str(prev_row["record_hash"])
+                else "GENESIS"
+            )
+            if str(row["prev_hash"]) != expected_prev:
+                return False
+
+            return True
+
+    def verify_chain(self, *, allow_legacy_unhashed: bool = False) -> bool:
+        """Verify every audit_events row in id order from GENESIS (input_hash, record_hash, prev_hash)."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT id, run_id, timestamp, project, event_type, input_hash,
+                       canonical_input_json, risk_score, action_taken, details_json,
+                       prev_hash, record_hash
+                FROM audit_events
+                ORDER BY id ASC
+                """
+            ).fetchall()
+
+            expected_prev = "GENESIS"
+            seen_hashed = False
+            for row in rows:
+                stored_record_hash = str(row["record_hash"])
+                if not stored_record_hash:
+                    if not allow_legacy_unhashed or seen_hashed:
+                        return False
+                    canonical = str(row["canonical_input_json"])
+                    if canonical and str(row["input_hash"]) != self.compute_sha256(canonical):
+                        return False
+                    expected_prev = "GENESIS"
+                    continue
+
+                if str(row["input_hash"]) != self.compute_sha256(str(row["canonical_input_json"])):
+                    return False
+
+                if str(row["prev_hash"]) != expected_prev:
+                    return False
+
                 expected_record_hash = self.compute_record_hash(
                     run_id=str(row["run_id"]),
                     timestamp=str(row["timestamp"]),
@@ -423,16 +518,7 @@ class AuditLogger:
                 if stored_record_hash != expected_record_hash:
                     return False
 
-                prev_row = conn.execute(
-                    "SELECT record_hash FROM audit_events WHERE id < ? ORDER BY id DESC LIMIT 1",
-                    (int(row["id"]),),
-                ).fetchone()
-                expected_prev = (
-                    str(prev_row["record_hash"])
-                    if prev_row is not None and str(prev_row["record_hash"])
-                    else "GENESIS"
-                )
-                if str(row["prev_hash"]) != expected_prev:
-                    return False
+                expected_prev = stored_record_hash
+                seen_hashed = True
 
             return True

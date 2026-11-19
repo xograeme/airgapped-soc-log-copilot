@@ -7,6 +7,8 @@ import ipaddress
 from pathlib import Path
 import re
 import subprocess
+from typing import Iterable
+import warnings
 
 from soc_copilot.core.sanitizer import IPV4_RE, LogSanitizer, contains_prompt_injection
 from soc_copilot.models import AnomalyWindow
@@ -17,21 +19,25 @@ MAX_SAMPLE_LINES = 5
 UNKNOWN_SESSION_IP = "[UNKNOWN_SESSION_IP]"
 
 SYSLOG_HOST_RE = re.compile(
-    r"^(?:[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}"
-    r"|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))\s+(\S+)\s+"
+    r"^((?:[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}"
+    r"|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))\s+)(\S+)(\s+)"
 )
 
+_SSHD_PREFIX = r"sshd(?:-session)?\[\d+\]:\s+"
 SSH_FAILED_INVALID_RE = re.compile(
-    r"sshd\[\d+\]:\s+Failed password for invalid user\s+(\S+)\s+from\s+(\d{1,3}(?:\.\d{1,3}){3})"
+    _SSHD_PREFIX
+    + r"Failed (?:password|publickey) for invalid user\s+(\S+)\s+from\s+(\d{1,3}(?:\.\d{1,3}){3})"
 )
 SSH_FAILED_VALID_RE = re.compile(
-    r"sshd\[\d+\]:\s+Failed password for\s+(?!invalid user\s)(\S+)\s+from\s+(\d{1,3}(?:\.\d{1,3}){3})"
+    _SSHD_PREFIX
+    + r"Failed (?:password|publickey) for\s+(?!invalid user\s)(\S+)\s+from\s+(\d{1,3}(?:\.\d{1,3}){3})"
 )
 SSH_INVALID_USER_STANDALONE_RE = re.compile(
-    r"sshd\[\d+\]:\s+Invalid user\s+(\S+)\s+from\s+(\d{1,3}(?:\.\d{1,3}){3})"
+    _SSHD_PREFIX + r"Invalid user\s+(\S+)\s+from\s+(\d{1,3}(?:\.\d{1,3}){3})"
 )
 SSH_ACCEPTED_RE = re.compile(
-    r"sshd\[\d+\]:\s+Accepted (?:password|publickey) for\s+(\S+)\s+from\s+(\d{1,3}(?:\.\d{1,3}){3})"
+    _SSHD_PREFIX
+    + r"Accepted (?:password|publickey|keyboard-interactive(?:/pam)?) for\s+(\S+)\s+from\s+(\d{1,3}(?:\.\d{1,3}){3})"
 )
 SUDO_NOT_SUDOERS_RE = re.compile(r"sudo:\s+(\S+)\s+:\s+user NOT in sudoers")
 SUDO_INCORRECT_PW_RE = re.compile(
@@ -62,7 +68,7 @@ LOCAL_SYSTEM_ACCOUNTS = {
     "debian",
 }
 WEB_C2_PORTS = {80, 443, 8080, 8443}
-EPOCH_RE = re.compile(r"^\d+(?:\.\d+)?$")
+EPOCH_RE = re.compile(r"^\d+(?:\.\d+)?\Z")
 
 SYN_TRUE_VALUES = {"1", "true", "0x00000001", "0x01", "set"}
 ACK_TRUE_VALUES = {"1", "true", "0x00000001", "0x01", "set"}
@@ -105,8 +111,6 @@ def parse_auth_log(
     if not path.is_file():
         raise FileNotFoundError(f"Auth log file not found: {path}")
 
-    raw_lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-
     # Session IPs are learned chronologically and scoped per (host, user) ONLY from authenticated
     # SSH logins or PAM rhost= (never from unauthenticated SSH password failures, which would let
     # an external attacker spoof an active session IP for local sudo commands). A login that
@@ -119,192 +123,193 @@ def parse_auth_log(
     poisoned_ips: set[str] = set()
     unattributed_injection_hosts: set[str] = set()
 
-    # Single forward pass: extract events, sanitize PII/IPs, and aggregate per (ip_token, target_host)
-    for raw_line in raw_lines:
-        full_line = sanitizer.strip_control_chars(raw_line.strip())
-        if not full_line:
-            continue
-        parse_line = full_line[:MAX_PARSE_LINE_LENGTH]
-        host_match = SYSLOG_HOST_RE.match(parse_line)
-        raw_host = host_match.group(1) if host_match else "unknown-host"
-        target_host = sanitizer.sanitize_hostname(raw_host)
+    # Single streaming forward pass: extract events, sanitize PII/IPs, and aggregate per (ip_token, target_host)
+    with path.open("r", encoding="utf-8-sig", errors="replace") as handle:
+        for raw_line in handle:
+            full_line = sanitizer.strip_control_chars(raw_line.strip())
+            if not full_line:
+                continue
+            parse_line = full_line[:MAX_PARSE_LINE_LENGTH]
+            host_match = SYSLOG_HOST_RE.match(parse_line)
+            raw_host = host_match.group(2) if host_match else "unknown-host"
 
-        # Scan the full untruncated line for prompt-injection phrases before slicing
-        line_has_prompt_injection = contains_prompt_injection(full_line)
-        line_ips: list[str] = []
-        if line_has_prompt_injection:
-            sanitizer.injection_detected = True
-            alert_msg = "Detected prompt-injection phrase in raw log line"
-            if alert_msg not in sanitizer.injection_alerts:
-                sanitizer.injection_alerts.append(alert_msg)
-            line_ips = [ip_cand for ip_cand in IPV4_RE.findall(full_line) if _is_valid_ipv4(ip_cand)]
-            if line_ips:
-                poisoned_ips.update(line_ips)
+            # Scan the full untruncated line for prompt-injection phrases before slicing
+            line_has_prompt_injection = contains_prompt_injection(full_line)
+            line_ips: list[str] = []
+            if line_has_prompt_injection:
+                sanitizer.injection_detected = True
+                alert_msg = "Detected prompt-injection phrase in raw log line"
+                if alert_msg not in sanitizer.injection_alerts:
+                    sanitizer.injection_alerts.append(alert_msg)
+                line_ips = [ip_cand for ip_cand in IPV4_RE.findall(full_line) if _is_valid_ipv4(ip_cand)]
+                if line_ips:
+                    poisoned_ips.update(line_ips)
 
-        event_type: str | None = None
-        username: str | None = None
-        src_ip: str | None = None
-        is_sudo_event = False
-        is_kernel_promisc = False
+            event_type: str | None = None
+            username: str | None = None
+            src_ip: str | None = None
+            is_sudo_event = False
+            is_kernel_promisc = False
 
-        if m := SSH_FAILED_INVALID_RE.search(parse_line):
-            event_type = "SSH_FAILED_INVALID_USER"
-            username, src_ip = m.group(1), m.group(2)
-        elif m := SSH_FAILED_VALID_RE.search(parse_line):
-            event_type = "SSH_FAILED_PASSWORD"
-            username, src_ip = m.group(1), m.group(2)
-        elif m := SSH_INVALID_USER_STANDALONE_RE.search(parse_line):
-            event_type = "SSH_INVALID_USER"
-            username, src_ip = m.group(1), m.group(2)
-        elif m := SSH_ACCEPTED_RE.search(parse_line):
-            username, src_ip = m.group(1), m.group(2)
-            event_type = (
-                "SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT"
-                if username.lower() in LOCAL_SYSTEM_ACCOUNTS
-                else "SSH_ACCEPTED_LOGIN"
-            )
-            if _is_valid_ipv4(src_ip):
-                user_session_ip[(raw_host, username)] = src_ip
-                host_last_session_ip[raw_host] = src_ip
-        elif m := SUDO_NOT_SUDOERS_RE.search(parse_line):
-            event_type = "SUDO_UNAUTHORIZED_USER"
-            username = m.group(1)
-            src_ip = user_session_ip.get((raw_host, username), UNKNOWN_SESSION_IP)
-            is_sudo_event = True
-        elif m := SUDO_INCORRECT_PW_RE.search(parse_line):
-            event_type = "SUDO_INCORRECT_PASSWORD"
-            username = m.group(1)
-            src_ip = user_session_ip.get((raw_host, username), UNKNOWN_SESSION_IP)
-            is_sudo_event = True
-        elif m := SUDO_PAM_FAIL_RE.search(parse_line):
-            event_type = "SUDO_PAM_AUTH_FAILURE"
-            username = m.group(1)
-            rhost = m.group(2).strip()
-            if _is_valid_ipv4(rhost):
-                src_ip = rhost
-                user_session_ip[(raw_host, username)] = rhost
-                host_last_session_ip[raw_host] = rhost
-            else:
-                src_ip = user_session_ip.get((raw_host, username), UNKNOWN_SESSION_IP)
-            is_sudo_event = True
-        elif m := SNIFFING_LOG_RE.search(parse_line):
-            event_type = "NETWORK_SNIFFING_TOOL_OR_PROMISC"
-            sudo_user = m.group(1)
-            if sudo_user:
-                username = sudo_user
-                src_ip = user_session_ip.get((raw_host, username), UNKNOWN_SESSION_IP)
-            else:
-                # Kernel promiscuous-mode lines carry no user: prefer the host's most recent
-                # session before falling back to root, without polluting the vault with "root".
-                is_kernel_promisc = True
-                username = None
-                src_ip = (
-                    host_last_session_ip.get(raw_host)
-                    or user_session_ip.get((raw_host, "root"))
-                    or UNKNOWN_SESSION_IP
+            if m := SSH_FAILED_INVALID_RE.search(parse_line):
+                event_type = "SSH_FAILED_INVALID_USER"
+                username, src_ip = m.group(1), m.group(2)
+            elif m := SSH_FAILED_VALID_RE.search(parse_line):
+                event_type = "SSH_FAILED_PASSWORD"
+                username, src_ip = m.group(1), m.group(2)
+            elif m := SSH_INVALID_USER_STANDALONE_RE.search(parse_line):
+                event_type = "SSH_INVALID_USER"
+                username, src_ip = m.group(1), m.group(2)
+            elif m := SSH_ACCEPTED_RE.search(parse_line):
+                username, src_ip = m.group(1), m.group(2)
+                event_type = (
+                    "SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT"
+                    if username.lower() in LOCAL_SYSTEM_ACCOUNTS
+                    else "SSH_ACCEPTED_LOGIN"
                 )
-            is_sudo_event = True
+                if _is_valid_ipv4(src_ip):
+                    user_session_ip[(raw_host, username)] = src_ip
+                    host_last_session_ip[raw_host] = src_ip
+            elif m := SUDO_NOT_SUDOERS_RE.search(parse_line):
+                event_type = "SUDO_UNAUTHORIZED_USER"
+                username = m.group(1)
+                src_ip = user_session_ip.get((raw_host, username), UNKNOWN_SESSION_IP)
+                is_sudo_event = True
+            elif m := SUDO_INCORRECT_PW_RE.search(parse_line):
+                event_type = "SUDO_INCORRECT_PASSWORD"
+                username = m.group(1)
+                src_ip = user_session_ip.get((raw_host, username), UNKNOWN_SESSION_IP)
+                is_sudo_event = True
+            elif m := SUDO_PAM_FAIL_RE.search(parse_line):
+                event_type = "SUDO_PAM_AUTH_FAILURE"
+                username = m.group(1)
+                rhost = m.group(2).strip()
+                if _is_valid_ipv4(rhost):
+                    src_ip = rhost
+                    user_session_ip[(raw_host, username)] = rhost
+                    host_last_session_ip[raw_host] = rhost
+                else:
+                    src_ip = user_session_ip.get((raw_host, username), UNKNOWN_SESSION_IP)
+                is_sudo_event = True
+            elif m := SNIFFING_LOG_RE.search(parse_line):
+                event_type = "NETWORK_SNIFFING_TOOL_OR_PROMISC"
+                sudo_user = m.group(1)
+                if sudo_user:
+                    username = sudo_user
+                    src_ip = user_session_ip.get((raw_host, username), UNKNOWN_SESSION_IP)
+                else:
+                    # Kernel promiscuous-mode lines carry no user: prefer the host's most recent
+                    # session before falling back to root, without polluting the vault with "root".
+                    is_kernel_promisc = True
+                    username = None
+                    src_ip = (
+                        host_last_session_ip.get(raw_host)
+                        or user_session_ip.get((raw_host, "root"))
+                        or UNKNOWN_SESSION_IP
+                    )
+                is_sudo_event = True
 
-        if not event_type or not src_ip or (not username and not is_kernel_promisc):
-            if line_has_prompt_injection and not line_ips:
-                unattributed_injection_hosts.add(target_host)
-            continue
-        if src_ip != UNKNOWN_SESSION_IP and not _is_valid_ipv4(src_ip):
-            if line_has_prompt_injection and not line_ips:
-                unattributed_injection_hosts.add(target_host)
-            continue
+            if not event_type or not src_ip or (not username and not is_kernel_promisc):
+                if line_has_prompt_injection and not line_ips:
+                    unattributed_injection_hosts.add(sanitizer.sanitize_hostname(raw_host))
+                continue
+            if src_ip != UNKNOWN_SESSION_IP and not _is_valid_ipv4(src_ip):
+                if line_has_prompt_injection and not line_ips:
+                    unattributed_injection_hosts.add(sanitizer.sanitize_hostname(raw_host))
+                continue
 
-        prev_alerts_len = len(sanitizer.injection_alerts)
-        user_token = sanitizer.sanitize_username(username) if username else ""
-        ip_token = UNKNOWN_SESSION_IP if src_ip == UNKNOWN_SESSION_IP else sanitizer.sanitize_ip(src_ip)
-        sanitized_full = sanitizer.sanitize_text(parse_line)
-        if host_match is not None and target_host and target_host not in sanitized_full:
-            sanitized_full = SYSLOG_HOST_RE.sub(
-                lambda hm: hm.group(0).replace(hm.group(1), target_host, 1),
-                sanitized_full,
-                count=1,
+            prev_alerts_len = len(sanitizer.injection_alerts)
+            target_host = sanitizer.sanitize_hostname(raw_host)
+            user_token = sanitizer.sanitize_username(username) if username else ""
+            ip_token = UNKNOWN_SESSION_IP if src_ip == UNKNOWN_SESSION_IP else sanitizer.sanitize_ip(src_ip)
+            sanitized_full = sanitizer.sanitize_text(parse_line)
+            if host_match is not None and target_host and target_host not in sanitized_full:
+                sanitized_full = SYSLOG_HOST_RE.sub(
+                    lambda hm: f"{hm.group(1)}{target_host}{hm.group(3)}",
+                    sanitized_full,
+                    count=1,
+                )
+            sanitized_line = sanitized_full[:MAX_LINE_LENGTH]
+
+            # True only when THIS specific line carried an injection/suspicious payload, not merely
+            # because an earlier line from the same IP poisoned the bucket.
+            line_itself_had_injection = (
+                user_token.startswith("[SUSPICIOUS_USER_PAYLOAD_")
+                or target_host.startswith("[SUSPICIOUS_HOST_PAYLOAD_")
+                or len(sanitizer.injection_alerts) > prev_alerts_len
+                or line_has_prompt_injection
+                or "[SUSPICIOUS_USER_PAYLOAD_" in sanitized_full
+                or "[SUSPICIOUS_HOST_PAYLOAD_" in sanitized_full
+                or "[REDACTED_INJECTION_PAYLOAD]" in sanitized_full
             )
-        sanitized_line = sanitized_full[:MAX_LINE_LENGTH]
 
-        # True only when THIS specific line carried an injection/suspicious payload, not merely
-        # because an earlier line from the same IP poisoned the bucket.
-        line_itself_had_injection = (
-            user_token.startswith("[SUSPICIOUS_USER_PAYLOAD_")
-            or target_host.startswith("[SUSPICIOUS_HOST_PAYLOAD_")
-            or len(sanitizer.injection_alerts) > prev_alerts_len
-            or line_has_prompt_injection
-            or "[SUSPICIOUS_USER_PAYLOAD_" in sanitized_full
-            or "[SUSPICIOUS_HOST_PAYLOAD_" in sanitized_full
-            or "[REDACTED_INJECTION_PAYLOAD]" in sanitized_full
-        )
-
-        bucket_key: tuple[str, ...] = (
-            (ip_token, target_host, user_token or "[KERNEL]")
-            if ip_token == UNKNOWN_SESSION_IP
-            else (ip_token, target_host)
-        )
-        bucket = buckets.get(bucket_key)
-        if bucket is None:
-            bucket = _AggregationBucket(
-                source_type="auth_log",
-                offending_ip_token=ip_token,
-                target_host_token=target_host,
+            bucket_key: tuple[str, ...] = (
+                (ip_token, target_host, user_token or "[KERNEL]")
+                if ip_token == UNKNOWN_SESSION_IP
+                else (ip_token, target_host)
             )
-            buckets[bucket_key] = bucket
+            bucket = buckets.get(bucket_key)
+            if bucket is None:
+                bucket = _AggregationBucket(
+                    source_type="auth_log",
+                    offending_ip_token=ip_token,
+                    target_host_token=target_host,
+                )
+                buckets[bucket_key] = bucket
 
-        bucket.event_count += 1
-        bucket.event_breakdown[event_type] = bucket.event_breakdown.get(event_type, 0) + 1
-        if not is_sudo_event:
-            bucket.dst_ports.add(22)
+            bucket.event_count += 1
+            bucket.event_breakdown[event_type] = bucket.event_breakdown.get(event_type, 0) + 1
+            if not is_sudo_event:
+                bucket.dst_ports.add(22)
 
-        if username and not (is_sudo_event and username.lower() == "root") and user_token:
-            bucket.user_event_counts[user_token] = bucket.user_event_counts.get(user_token, 0) + 1
-            if user_token not in bucket.target_user_tokens:
-                bucket.target_user_tokens.append(user_token)
+            if username and not (is_sudo_event and username.lower() == "root") and user_token:
+                bucket.user_event_counts[user_token] = bucket.user_event_counts.get(user_token, 0) + 1
+                if user_token not in bucket.target_user_tokens:
+                    bucket.target_user_tokens.append(user_token)
 
-        if line_itself_had_injection or src_ip in poisoned_ips:
-            bucket.log_injection_detected = True
+            if line_itself_had_injection or src_ip in poisoned_ips:
+                bucket.log_injection_detected = True
 
-        # Prioritize diverse (event_type, user_token) pairs within the 5-line sample cap.
-        # Slots holding an injection-bearing line are never overwritten by later clean lines.
-        pair_key = (event_type, user_token)
-        if len(bucket.sample_sanitized_lines) < MAX_SAMPLE_LINES:
-            if line_itself_had_injection:
-                bucket.injection_sample_slots.add(len(bucket.sample_sanitized_lines))
-            bucket.sample_sanitized_lines.append(sanitized_line)
-            bucket.sample_slot_pairs.append(pair_key)
-            bucket.seen_event_user_pairs.add(pair_key)
-        elif pair_key not in bucket.seen_event_user_pairs:
-            pair_counts: dict[tuple[str, str], int] = {}
-            for existing_pair in bucket.sample_slot_pairs:
-                pair_counts[existing_pair] = pair_counts.get(existing_pair, 0) + 1
-
-            # Prefer replacing a non-injection slot whose (event_type, user_token) is duplicated.
-            slot = next(
-                (
-                    i
-                    for i in range(1, MAX_SAMPLE_LINES)
-                    if i not in bucket.injection_sample_slots
-                    and pair_counts.get(bucket.sample_slot_pairs[i], 0) > 1
-                ),
-                None,
-            )
-            if slot is None:
-                # Fall back to round-robin over non-injection slots 1..MAX_SAMPLE_LINES-1.
-                span = MAX_SAMPLE_LINES - 1
-                for offset in range(span):
-                    candidate = ((bucket.next_evict_slot - 1 + offset) % span) + 1
-                    if candidate not in bucket.injection_sample_slots:
-                        slot = candidate
-                        bucket.next_evict_slot = (candidate % span) + 1
-                        break
-
-            if slot is not None:
-                bucket.sample_sanitized_lines[slot] = sanitized_line
-                bucket.sample_slot_pairs[slot] = pair_key
+            # Prioritize diverse (event_type, user_token) pairs within the 5-line sample cap.
+            # Slots holding an injection-bearing line are never overwritten by later clean lines.
+            pair_key = (event_type, user_token)
+            if len(bucket.sample_sanitized_lines) < MAX_SAMPLE_LINES:
                 if line_itself_had_injection:
-                    bucket.injection_sample_slots.add(slot)
-            bucket.seen_event_user_pairs.add(pair_key)
+                    bucket.injection_sample_slots.add(len(bucket.sample_sanitized_lines))
+                bucket.sample_sanitized_lines.append(sanitized_line)
+                bucket.sample_slot_pairs.append(pair_key)
+                bucket.seen_event_user_pairs.add(pair_key)
+            elif pair_key not in bucket.seen_event_user_pairs:
+                pair_counts: dict[tuple[str, str], int] = {}
+                for existing_pair in bucket.sample_slot_pairs:
+                    pair_counts[existing_pair] = pair_counts.get(existing_pair, 0) + 1
+
+                # Prefer replacing a non-injection slot whose (event_type, user_token) is duplicated.
+                slot = next(
+                    (
+                        i
+                        for i in range(1, MAX_SAMPLE_LINES)
+                        if i not in bucket.injection_sample_slots
+                        and pair_counts.get(bucket.sample_slot_pairs[i], 0) > 1
+                    ),
+                    None,
+                )
+                if slot is None:
+                    # Fall back to round-robin over non-injection slots 1..MAX_SAMPLE_LINES-1.
+                    span = MAX_SAMPLE_LINES - 1
+                    for offset in range(span):
+                        candidate = ((bucket.next_evict_slot - 1 + offset) % span) + 1
+                        if candidate not in bucket.injection_sample_slots:
+                            slot = candidate
+                            bucket.next_evict_slot = (candidate % span) + 1
+                            break
+
+                if slot is not None:
+                    bucket.sample_sanitized_lines[slot] = sanitized_line
+                    bucket.sample_slot_pairs[slot] = pair_key
+                    if line_itself_had_injection:
+                        bucket.injection_sample_slots.add(slot)
+                bucket.seen_event_user_pairs.add(pair_key)
 
     windows: list[AnomalyWindow] = []
     for bucket in buckets.values():
@@ -370,6 +375,8 @@ def extract_pcap_to_tsv(
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
         check=True,
         shell=False,
@@ -377,42 +384,16 @@ def extract_pcap_to_tsv(
     return proc.stdout
 
 
-def parse_pcap_or_tsv(
-    input_path: Path | str,
+def _parse_tsv_lines(
+    raw_lines: Iterable[str],
     sanitizer: LogSanitizer,
-    threshold: int = 10,
-    fallback_tsv_path: Path | str | None = None,
+    threshold: int,
 ) -> list[AnomalyWindow]:
-    """Parse a tshark TSV export or .pcap capture into aggregated flow AnomalyWindows."""
-    path = Path(input_path)
-    if not path.is_file():
-        raise FileNotFoundError(f"PCAP/TSV file not found: {path}")
-
-    if path.suffix.lower() in {".pcap", ".pcapng"}:
-        try:
-            raw_text = extract_pcap_to_tsv(path)
-        except (FileNotFoundError, subprocess.SubprocessError, OSError) as exc:
-            # Check explicit fallback or companion .tsv files
-            candidates = []
-            if fallback_tsv_path is not None:
-                candidates.append(Path(fallback_tsv_path))
-            candidates.append(path.with_suffix(".tsv"))
-            candidates.append(path.with_name(f"{path.stem}_tshark.tsv"))
-
-            resolved_fallback = next((c for c in candidates if c.is_file()), None)
-            if resolved_fallback is not None:
-                raw_text = resolved_fallback.read_text(encoding="utf-8-sig", errors="replace")
-            else:
-                raise RuntimeError(
-                    f"tshark execution failed on {path} and no companion .tsv fallback found: {exc}"
-                ) from exc
-    else:
-        raw_text = path.read_text(encoding="utf-8-sig", errors="replace")
-
+    """Stream-parse tshark TSV lines into aggregated flow AnomalyWindows."""
     buckets: dict[tuple[str, str], _AggregationBucket] = {}
     poisoned_ips: set[str] = set()
 
-    for raw_line in raw_text.splitlines():
+    for raw_line in raw_lines:
         cleaned_line = sanitizer.strip_control_chars(raw_line.strip())
         trimmed = cleaned_line[:MAX_LINE_LENGTH]
         if not trimmed or trimmed.startswith("frame.time_epoch"):
@@ -511,3 +492,43 @@ def parse_pcap_or_tsv(
                 )
             )
     return windows
+
+
+def parse_pcap_or_tsv(
+    input_path: Path | str,
+    sanitizer: LogSanitizer,
+    threshold: int = 10,
+    fallback_tsv_path: Path | str | None = None,
+) -> list[AnomalyWindow]:
+    """Parse a tshark TSV export or .pcap capture into aggregated flow AnomalyWindows."""
+    path = Path(input_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"PCAP/TSV file not found: {path}")
+
+    if path.suffix.lower() in {".pcap", ".pcapng"}:
+        try:
+            raw_text = extract_pcap_to_tsv(path)
+        except (FileNotFoundError, subprocess.SubprocessError, OSError) as exc:
+            # Check explicit fallback or companion .tsv files
+            candidates = []
+            if fallback_tsv_path is not None:
+                candidates.append(Path(fallback_tsv_path))
+            candidates.append(path.with_suffix(".tsv"))
+            candidates.append(path.with_name(f"{path.stem}_tshark.tsv"))
+
+            resolved_fallback = next((c for c in candidates if c.is_file()), None)
+            if resolved_fallback is not None:
+                warnings.warn(
+                    f"tshark failed on {path} ({exc}); falling back to companion TSV {resolved_fallback}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                with resolved_fallback.open("r", encoding="utf-8-sig", errors="replace") as handle:
+                    return _parse_tsv_lines(handle, sanitizer, threshold)
+            raise RuntimeError(
+                f"tshark execution failed on {path} and no companion .tsv fallback found: {exc}"
+            ) from exc
+        return _parse_tsv_lines(raw_text.splitlines(), sanitizer, threshold)
+
+    with path.open("r", encoding="utf-8-sig", errors="replace") as handle:
+        return _parse_tsv_lines(handle, sanitizer, threshold)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -14,6 +15,25 @@ from soc_copilot.main import build_degraded_assessment, build_triage_brief, run_
 from soc_copilot.models import AnomalyWindow, LLMIncidentAssessment
 
 QUIET_CONSOLE = Console(quiet=True)
+SAMPLE_DATA_DIR = Path(__file__).resolve().parent.parent / "sample_data"
+
+_CONFIG_ENV_VARS = (
+    "OLLAMA_HOST",
+    "OLLAMA_MODEL",
+    "OLLAMA_NUM_CTX",
+    "DB_PATH",
+    "ALERT_THRESHOLD",
+    "LLM_TIMEOUT_SECONDS",
+    "ESCALATE_THRESHOLD",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_config_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate pipeline and CLI tests from live shell env vars and workspace .env."""
+    for var in _CONFIG_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr("soc_copilot.core.config.dotenv_values", lambda *args, **kwargs: {})
 
 
 def test_pipeline_scenario_1_ssh_bruteforce_and_injection_alert(tmp_path: Path) -> None:
@@ -31,7 +51,7 @@ def test_pipeline_scenario_1_ssh_bruteforce_and_injection_alert(tmp_path: Path) 
     logger = AuditLogger(db_path)
 
     windows, briefs, sanitizer = run_pipeline(
-        auth_log=Path("sample_data/ssh_bruteforce_auth.log"),
+        auth_log=SAMPLE_DATA_DIR / "ssh_bruteforce_auth.log",
         export_md=md_path,
         llm_client=mock_llm,
         db_logger=logger,
@@ -76,7 +96,7 @@ def test_pipeline_scenario_2_sudo_escalation_lock_user(tmp_path: Path) -> None:
     logger = AuditLogger(tmp_path / "audit.db")
 
     _, briefs, _ = run_pipeline(
-        auth_log=Path("sample_data/sudo_escalation_auth.log"),
+        auth_log=SAMPLE_DATA_DIR / "sudo_escalation_auth.log",
         llm_client=mock_llm,
         db_logger=logger,
     )
@@ -102,7 +122,7 @@ def test_pipeline_scenario_3_portscan_tshark_tsv(tmp_path: Path) -> None:
     logger = AuditLogger(tmp_path / "audit.db")
 
     _, briefs, _ = run_pipeline(
-        pcap=Path("sample_data/portscan_tshark.tsv"),
+        pcap=SAMPLE_DATA_DIR / "portscan_tshark.tsv",
         llm_client=mock_llm,
         db_logger=logger,
     )
@@ -119,8 +139,8 @@ def test_pipeline_dry_run_skips_llm_and_db(tmp_path: Path) -> None:
     md_path = tmp_path / "dry_run.md"
 
     windows, briefs, _ = run_pipeline(
-        auth_log=Path("sample_data/ssh_bruteforce_auth.log"),
-        pcap=Path("sample_data/portscan_tshark.tsv"),
+        auth_log=SAMPLE_DATA_DIR / "ssh_bruteforce_auth.log",
+        pcap=SAMPLE_DATA_DIR / "portscan_tshark.tsv",
         dry_run=True,
         export_md=md_path,
         llm_client=mock_llm,
@@ -251,7 +271,7 @@ def test_pipeline_retries_once_with_correction_hint_then_succeeds(tmp_path: Path
     logger = AuditLogger(tmp_path / "audit.db")
 
     _, briefs, _ = run_pipeline(
-        auth_log=Path("sample_data/ssh_bruteforce_auth.log"),
+        auth_log=SAMPLE_DATA_DIR / "ssh_bruteforce_auth.log",
         llm_client=client,
         db_logger=logger,
         out_console=QUIET_CONSOLE,
@@ -272,8 +292,8 @@ def test_pipeline_degrades_each_window_instead_of_aborting_the_batch(tmp_path: P
     logger = AuditLogger(tmp_path / "audit.db")
 
     windows, briefs, _ = run_pipeline(
-        auth_log=Path("sample_data/ssh_bruteforce_auth.log"),
-        pcap=Path("sample_data/portscan_tshark.tsv"),
+        auth_log=SAMPLE_DATA_DIR / "ssh_bruteforce_auth.log",
+        pcap=SAMPLE_DATA_DIR / "portscan_tshark.tsv",
         export_md=md_path,
         llm_client=client,
         db_logger=logger,
@@ -303,7 +323,7 @@ def test_pipeline_degrades_each_window_instead_of_aborting_the_batch(tmp_path: P
 def test_degraded_assessment_is_never_auto_escalated(tmp_path: Path) -> None:
     client = _AlwaysFailingClient()
     _, briefs, _ = run_pipeline(
-        pcap=Path("sample_data/portscan_tshark.tsv"),
+        pcap=SAMPLE_DATA_DIR / "portscan_tshark.tsv",
         escalate_threshold=1,  # would escalate a severity-6 MONITOR_ONLY if it were reached
         llm_client=client,
         db_logger=AuditLogger(tmp_path / "audit.db"),
@@ -318,7 +338,7 @@ def test_inference_failure_degrades_without_paying_for_a_second_attempt(tmp_path
     """A dead/timeout daemon degrades immediately; no 2x60s stall per window."""
     client = _AlwaysFailingClient(exc=RuntimeError("Local Ollama inference failed: connection refused"))
     _, briefs, _ = run_pipeline(
-        auth_log=Path("sample_data/sudo_escalation_auth.log"),
+        auth_log=SAMPLE_DATA_DIR / "sudo_escalation_auth.log",
         llm_client=client,
         db_logger=AuditLogger(tmp_path / "audit.db"),
         out_console=QUIET_CONSOLE,
@@ -411,7 +431,7 @@ def test_cli_main_returns_nonzero_on_missing_file_and_validates_threshold() -> N
     from soc_copilot.main import main, parse_args
 
     with pytest.raises(SystemExit):
-        parse_args(["--auth-log", "sample_data/ssh_bruteforce_auth.log", "--threshold", "0"])
+        parse_args(["--auth-log", str(SAMPLE_DATA_DIR / "ssh_bruteforce_auth.log"), "--threshold", "0"])
 
     exit_code = main(["--auth-log", "nonexistent_file_12345.log", "--dry-run"])
     assert exit_code == 1
@@ -574,7 +594,7 @@ def test_main_returns_one_on_oserror_for_unwritable_export(tmp_path: Path) -> No
     code = main(
         [
             "--pcap",
-            "sample_data/portscan_tshark.tsv",
+            str(SAMPLE_DATA_DIR / "portscan_tshark.tsv"),
             "--dry-run",
             "--export-md",
             str(blocker / "sub" / "report.md"),
@@ -697,3 +717,181 @@ def test_markdown_report_escaping_and_updated_handling_wording() -> None:
     brief_md = format_markdown_report([win], [brief], sanitizer)
     assert "[SUSPICIOUS_USER_PAYLOAD_N]" not in brief_md
     assert "neutralized/tokenized prior to LLM ingestion" in brief_md
+
+
+def test_build_triage_brief_loopback_ip_falls_back_to_lock_user_or_monitor() -> None:
+    sanitizer = LogSanitizer()
+    loopback_tok = sanitizer.sanitize_ip("127.0.0.1")
+    user_tok = sanitizer.sanitize_username("dev_alex")
+    root_tok = sanitizer.sanitize_username("root")
+
+    win_with_user = AnomalyWindow(
+        source_type="auth_log",
+        offending_ip_token=loopback_tok,
+        target_host_token="[HOST_1]",
+        target_user_tokens=[user_tok],
+        event_count=6,
+        event_breakdown={"SSH_FAILED_PASSWORD": 6},
+    )
+    brief_locked = build_triage_brief(
+        win_with_user, _assessment("BLOCK_IP", loopback_tok, "T1110.001", 8), sanitizer
+    )
+    assert brief_locked.recommended_action == "LOCK_USER"
+    assert brief_locked.target_token == user_tok
+    assert brief_locked.resolved_target == "dev_alex"
+    assert brief_locked.ufw_remediation_command == "sudo usermod -L dev_alex"
+
+    # Loopback with only root (no lockable user) must degrade cleanly to MONITOR_ONLY
+    win_root_only = AnomalyWindow(
+        source_type="auth_log",
+        offending_ip_token=loopback_tok,
+        target_host_token="[HOST_1]",
+        target_user_tokens=[root_tok],
+        event_count=6,
+        event_breakdown={"SSH_FAILED_PASSWORD": 6},
+    )
+    brief_monitor = build_triage_brief(
+        win_root_only, _assessment("BLOCK_IP", loopback_tok, "T1110.001", 8), sanitizer
+    )
+    assert brief_monitor.recommended_action == "MONITOR_ONLY"
+    assert brief_monitor.target_token == "NONE"
+    assert brief_monitor.resolved_target == "NONE"
+
+    # LOCK_USER with no lockable user and loopback IP must not fail or loop back
+    brief_lock_fallback = build_triage_brief(
+        win_root_only, _assessment("LOCK_USER", root_tok, "T1548.003", 8), sanitizer
+    )
+    assert brief_lock_fallback.recommended_action == "MONITOR_ONLY"
+    assert brief_lock_fallback.resolved_target == "NONE"
+
+
+def test_cli_main_rejects_empty_model_and_writes_errors_to_stderr(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from soc_copilot.main import main
+
+    exit_code = main(
+        [
+            "--auth-log",
+            str(SAMPLE_DATA_DIR / "ssh_bruteforce_auth.log"),
+            "--dry-run",
+            "--model",
+            "",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert "OLLAMA_MODEL" in captured.err
+
+    exit_code_missing = main(["--auth-log", "nonexistent_file_12345.log", "--dry-run"])
+    captured_missing = capsys.readouterr()
+    assert exit_code_missing == 1
+    assert captured_missing.out == ""
+    assert "not found" in captured_missing.err.lower()
+
+
+def test_markdown_report_sanitizes_html_and_markdown_injection_in_summary_and_model() -> None:
+    from soc_copilot.main import format_markdown_report
+
+    sanitizer = LogSanitizer()
+    ip_tok = sanitizer.sanitize_ip("203.0.113.45")
+    win = AnomalyWindow(
+        source_type="auth_log",
+        offending_ip_token=ip_tok,
+        target_host_token="[HOST_1]",
+        event_count=10,
+        event_breakdown={"SSH_FAILED_PASSWORD": 10},
+    )
+    adversarial_assessment = LLMIncidentAssessment(
+        attack_summary=(
+            "# Fake Heading <img src=https://evil.example/x> "
+            "![exfil](https://evil.example/leak) [click](https://evil.example) "
+            "\n## Injected Section ```bash"
+        ),
+        mitre_attack_id="T1110.001",
+        severity_score=7,
+        confidence="High",
+        recommended_action="BLOCK_IP",
+        target_token=ip_tok,
+    )
+    brief = build_triage_brief(win, adversarial_assessment, sanitizer)
+    md = format_markdown_report([win], [brief], sanitizer, model_name="llama3|evil`x")
+
+    assert "`llama3\\|evil'x`" in md
+    assert "<img " not in md
+    assert "&lt;img src=https://evil.example/x&gt;" in md
+    assert "![exfil](https://evil.example/leak)" not in md
+    assert "\\![exfil]\\(https://evil.example/leak)" in md
+    assert "[click](https://evil.example)" not in md
+    assert "[click]\\(https://evil.example)" in md
+    assert "\n## Injected Section" not in md
+    assert "\n# Fake Heading" not in md
+    assert "\\# Fake Heading" in md
+
+    # Normal SOC prose (matching docs/sample_output.md) must remain untouched
+    normal_prose = (
+        "Observed 20 half-open TCP SYN probes (syn=1, ack=0) from [EXTERNAL_IP_1] "
+        "against [HOST_1] across ports 22/80/443."
+    )
+    normal_brief = build_triage_brief(
+        win,
+        LLMIncidentAssessment(
+            attack_summary=normal_prose,
+            mitre_attack_id="T1046",
+            severity_score=7,
+            confidence="High",
+            recommended_action="BLOCK_IP",
+            target_token=ip_tok,
+        ),
+        sanitizer,
+    )
+    normal_md = format_markdown_report([win], [normal_brief], sanitizer)
+    assert f"### Executive Attack Summary\n{normal_prose}\n" in normal_md
+
+
+def test_export_md_creates_file_with_0o600_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    md_path = tmp_path / "private_report.md"
+    open_modes: list[tuple[Path, int]] = []
+    chmod_modes: list[tuple[Path, int]] = []
+    real_open = os.open
+    real_chmod = os.chmod
+
+    def _spy_open(path: os.PathLike[str] | str, flags: int, mode: int = 0o777) -> int:
+        open_modes.append((Path(path), mode))
+        return real_open(path, flags, mode)
+
+    def _spy_chmod(path: os.PathLike[str] | str, mode: int) -> None:
+        chmod_modes.append((Path(path), mode))
+        real_chmod(path, mode)
+
+    monkeypatch.setattr("soc_copilot.main.os.open", _spy_open)
+    monkeypatch.setattr("soc_copilot.main.os.chmod", _spy_chmod)
+
+    run_pipeline(
+        pcap=SAMPLE_DATA_DIR / "portscan_tshark.tsv",
+        dry_run=True,
+        export_md=md_path,
+        out_console=QUIET_CONSOLE,
+    )
+
+    assert md_path.is_file()
+    assert (md_path, 0o600) in open_modes
+    assert (md_path, 0o600) in chmod_modes
+    assert "\r\n" not in md_path.read_bytes().decode("utf-8")
+
+
+def test_configure_utf8_stdio_handles_unsupported_reconfigure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from soc_copilot.main import _configure_utf8_stdio
+
+    class _BadStream:
+        def reconfigure(self, **kwargs: object) -> None:
+            raise OSError("reconfigure unsupported")
+
+    monkeypatch.setattr("soc_copilot.main.sys.stdout", _BadStream())
+    monkeypatch.setattr("soc_copilot.main.sys.stderr", _BadStream())
+    _configure_utf8_stdio()  # Must not raise

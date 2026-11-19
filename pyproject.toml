@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,8 @@ version = "1.0.0"
 description = "Air-Gapped SOC Log & PCAP Triage Copilot aligned with CCCS ITSP.80.101 and ITSP.10.033"
 readme = "README.md"
 requires-python = ">=3.11,<3.16"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
 dependencies = [
     "ollama==0.6.3",
     "pydantic==2.14.3",

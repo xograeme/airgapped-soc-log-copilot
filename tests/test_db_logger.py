@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
+import os
 from pathlib import Path
+import sqlite3
 import pytest
 
 from soc_copilot.core.db_logger import AuditLogger
@@ -146,8 +149,6 @@ def test_cross_run_token_collision_preserves_audit_history(tmp_path: Path) -> No
 
 def test_self_verifiable_record_integrity_and_append_only_triggers(tmp_path: Path) -> None:
     """Verify AU-9 self-contained hash verification and append-only SQLite triggers."""
-    import sqlite3
-
     db_file = tmp_path / "soc_audit.db"
     logger = AuditLogger(db_file)
     logger.save_token_mappings({"[EXTERNAL_IP_1]": "203.0.113.45"})
@@ -162,7 +163,7 @@ def test_self_verifiable_record_integrity_and_append_only_triggers(tmp_path: Pat
     # Self-verifiable from DB alone without passing expected_input externally
     assert logger.verify_record_integrity(row_id) is True
 
-    with sqlite3.connect(db_file) as conn:
+    with closing(sqlite3.connect(db_file)) as conn, conn:
         with pytest.raises(sqlite3.IntegrityError, match="AU-9 violation"):
             conn.execute("UPDATE audit_events SET risk_score = 1 WHERE id = ?", (row_id,))
         with pytest.raises(sqlite3.IntegrityError, match="AU-9 violation"):
@@ -194,8 +195,6 @@ def test_verify_record_integrity_empty_raw_input_and_limit_validation(tmp_path: 
 
 
 def test_record_hash_chain_detects_non_input_field_tampering_and_chain_break(tmp_path: Path) -> None:
-    import sqlite3
-
     db_file = tmp_path / "soc_audit.db"
     logger = AuditLogger(db_file)
     row1 = logger.log_event(
@@ -219,28 +218,29 @@ def test_record_hash_chain_detects_non_input_field_tampering_and_chain_break(tmp
     assert events[0]["prev_hash"] == events[1]["record_hash"]
     assert logger.verify_record_integrity(row1) is True
     assert logger.verify_record_integrity(row2) is True
+    assert logger.verify_chain() is True
 
     # Tampering with risk_score/action_taken/details_json after dropping trigger MUST fail verification
-    with sqlite3.connect(db_file) as conn:
+    with closing(sqlite3.connect(db_file)) as conn, conn:
         conn.execute("DROP TRIGGER prevent_audit_events_update")
         conn.execute(
             "UPDATE audit_events SET risk_score = 1, action_taken = 'MONITOR_ONLY', details_json = '{}' WHERE id = ?",
             (row1,),
         )
     assert logger.verify_record_integrity(row1) is False
+    assert logger.verify_chain() is False
 
     # Deleting row1 breaks chain linkage for row2
-    with sqlite3.connect(db_file) as conn:
+    with closing(sqlite3.connect(db_file)) as conn, conn:
         conn.execute("DROP TRIGGER prevent_audit_events_delete")
         conn.execute("DELETE FROM audit_events WHERE id = ?", (row1,))
     assert logger.verify_record_integrity(row2) is False
+    assert logger.verify_chain() is False
 
 
 def test_legacy_db_migration_is_atomic_and_preserves_legacy_records(tmp_path: Path) -> None:
-    import sqlite3
-
     db_file = tmp_path / "legacy_soc.db"
-    with sqlite3.connect(db_file) as conn:
+    with closing(sqlite3.connect(db_file)) as conn, conn:
         conn.execute(
             """
             CREATE TABLE audit_events (
@@ -287,7 +287,9 @@ def test_legacy_db_migration_is_atomic_and_preserves_legacy_records(tmp_path: Pa
 
     logger = AuditLogger(db_file)
     assert logger.resolve_token_for_event(1, "[EXTERNAL_IP_1]") == "203.0.113.55"
-    assert logger.verify_record_integrity(1, expected_input=legacy_payload) is True
+    # Unhashed legacy rows fail closed by default unless explicitly opted in
+    assert logger.verify_record_integrity(1, expected_input=legacy_payload) is False
+    assert logger.verify_record_integrity(1, expected_input=legacy_payload, allow_legacy_unhashed=True) is True
 
     new_id = logger.log_event(
         event_type="T1110.001",
@@ -297,6 +299,8 @@ def test_legacy_db_migration_is_atomic_and_preserves_legacy_records(tmp_path: Pa
         details={"incident_id": "SOC-002"},
     )
     assert logger.verify_record_integrity(new_id) is True
+    assert logger.verify_chain() is False
+    assert logger.verify_chain(allow_legacy_unhashed=True) is True
 
 
 def test_save_token_mappings_raises_on_conflicting_run_id_reuse(tmp_path: Path) -> None:
@@ -308,3 +312,145 @@ def test_save_token_mappings_raises_on_conflicting_run_id_reuse(tmp_path: Path) 
     # Re-saving conflicting value under same run_id raises AU-9 conflict
     with pytest.raises(ValueError, match="AU-9 conflict"):
         logger.save_token_mappings({"[EXTERNAL_IP_1]": "198.51.100.99"})
+
+
+def test_verify_record_integrity_fails_closed_when_record_hash_blanked(tmp_path: Path) -> None:
+    """Regression: blanking record_hash offline must not bypass verify_record_integrity or verify_chain."""
+    db_file = tmp_path / "soc_audit.db"
+    logger = AuditLogger(db_file)
+    row_id = logger.log_event(
+        event_type="T1110.001",
+        raw_input='{"event_count": 10}',
+        risk_score=9,
+        action_taken="BLOCK_IP",
+        details={"incident_id": "SOC-001"},
+    )
+    assert logger.verify_record_integrity(row_id) is True
+    assert logger.verify_chain() is True
+
+    with closing(sqlite3.connect(db_file)) as conn, conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_update")
+        conn.execute(
+            "UPDATE audit_events SET risk_score = 1, action_taken = 'MONITOR_ONLY', record_hash = '' WHERE id = ?",
+            (row_id,),
+        )
+
+    assert logger.verify_record_integrity(row_id) is False
+    assert logger.verify_chain() is False
+
+
+def test_verify_chain_detects_early_tampering_and_post_hash_blanking(tmp_path: Path) -> None:
+    db_file = tmp_path / "soc_audit.db"
+    logger = AuditLogger(db_file)
+    assert logger.verify_chain() is True
+
+    row1 = logger.log_event(
+        event_type="T1110.001",
+        raw_input='{"event_count": 5}',
+        risk_score=7,
+        action_taken="BLOCK_IP",
+        details={"incident_id": "SOC-001"},
+    )
+    row2 = logger.log_event(
+        event_type="T1046",
+        raw_input='{"event_count": 12}',
+        risk_score=6,
+        action_taken="BLOCK_IP",
+        details={"incident_id": "SOC-002"},
+    )
+    row3 = logger.log_event(
+        event_type="T1548.003",
+        raw_input='{"event_count": 8}',
+        risk_score=8,
+        action_taken="LOCK_USER",
+        details={"incident_id": "SOC-003"},
+    )
+    assert logger.verify_chain() is True
+
+    # Tampering with row1 breaks verify_chain even though row3's immediate link to row2 still matches
+    with closing(sqlite3.connect(db_file)) as conn, conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_update")
+        conn.execute("UPDATE audit_events SET risk_score = 2 WHERE id = ?", (row1,))
+    assert logger.verify_record_integrity(row3) is True
+    assert logger.verify_chain() is False
+
+    # Even with allow_legacy_unhashed=True, a blank record_hash after a hashed row fails closed
+    db_file2 = tmp_path / "soc_audit_2.db"
+    logger2 = AuditLogger(db_file2)
+    logger2.log_event(
+        event_type="T1110.001",
+        raw_input='{"event_count": 5}',
+        risk_score=7,
+        action_taken="BLOCK_IP",
+        details={"incident_id": "SOC-001"},
+    )
+    row2_b = logger2.log_event(
+        event_type="T1046",
+        raw_input='{"event_count": 12}',
+        risk_score=6,
+        action_taken="BLOCK_IP",
+        details={"incident_id": "SOC-002"},
+    )
+    with closing(sqlite3.connect(db_file2)) as conn, conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_update")
+        conn.execute("UPDATE audit_events SET record_hash = '' WHERE id = ?", (row2_b,))
+    assert logger2.verify_chain(allow_legacy_unhashed=True) is False
+
+
+def test_rollback_guard_preserves_root_exception_when_not_in_transaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: ROLLBACK must not run when SQLite already closed the transaction."""
+    db_file = tmp_path / "soc_audit.db"
+    logger = AuditLogger(db_file)
+
+    class _FakeConn:
+        in_transaction = False
+
+        def execute(self, sql: str, *args: object) -> None:
+            if sql == "ROLLBACK":
+                raise sqlite3.OperationalError("cannot rollback - no transaction is active")
+            if sql.startswith("SELECT"):
+                raise RuntimeError("root sqlite io error")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(logger, "_connect", lambda *, autocommit=False: _FakeConn())
+    with pytest.raises(RuntimeError, match="root sqlite io error"):
+        logger.log_event(
+            event_type="T1046",
+            raw_input="payload",
+            risk_score=5,
+            action_taken="MONITOR_ONLY",
+            details={},
+        )
+
+
+def test_db_and_wal_companion_files_are_chmodded_0o600(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "private_audit.db"
+    wal_file = Path(f"{db_file}-wal")
+    shm_file = Path(f"{db_file}-shm")
+    chmod_calls: list[tuple[Path, int]] = []
+    real_chmod = os.chmod
+
+    def _spy_chmod(path: os.PathLike[str] | str, mode: int) -> None:
+        chmod_calls.append((Path(path), mode))
+        real_chmod(path, mode)
+
+    monkeypatch.setattr("soc_copilot.core.db_logger.os.chmod", _spy_chmod)
+
+    logger = AuditLogger(db_file)
+    logger.log_event(
+        event_type="T1046",
+        raw_input="payload",
+        risk_score=5,
+        action_taken="MONITOR_ONLY",
+        details={},
+    )
+
+    assert (db_file, 0o600) in chmod_calls
+    assert (wal_file, 0o600) in chmod_calls
+    assert (shm_file, 0o600) in chmod_calls

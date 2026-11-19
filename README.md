@@ -3,7 +3,7 @@
 ![Python 3.11–3.15](https://img.shields.io/badge/Python-3.11--3.15%20(CI%3A%203.11--3.13%20%7C%20Local%3A%203.15.0)-blue)
 ![CI Workflow](https://img.shields.io/badge/CI-GitHub%20Actions%20(Ubuntu%20%2B%20Windows%20Pytest)-brightgreen)
 ![Ollama](https://img.shields.io/badge/LLM-Local%20Ollama%20(127.0.0.1)-success)
-![Tests](https://img.shields.io/badge/Pytest-239%20Passing-brightgreen)
+![Tests](https://img.shields.io/badge/Pytest-264%20Passing-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue)
 ![GoC Alignment](https://img.shields.io/badge/Controls-ITSP.10.033%20%7C%20ITSP.80.101-red)
 
@@ -22,7 +22,7 @@ Furthermore, passing raw untrusted logs to an LLM exposes the SOC to three criti
 
 ### How This Architecture Solves It
 1. **Deterministic Pre-Aggregation (`src/soc_copilot/parser.py` — `SI-4`, `AU-6`, `OWASP LLM06:2026` Unbounded Consumption):** Parses static BSD and ISO-8601/RFC-5424 `auth.log` files plus `tshark` `.pcap`/`.tsv` exports, pre-scans full untruncated lines (including unmatched `CRON`/`systemd` lines and malformed TSV rows) via Unicode-normalized `contains_prompt_injection()` before parsing (4096-char parse cap, 300-char sanitized display cap), correlates stateful `sudo` escalation sessions strictly from authenticated `SSH_ACCEPTED_RE` / PAM `rhost` events, keys anomaly buckets by `(ip_token, target_host)` (and per-user for `[UNKNOWN_SESSION_IP]`), and classifies TCP SYN scan probes, ACK web C2 flows, and general TCP flows (filtering candidate anomaly windows by event count threshold).
-2. **Bidirectional Token Vault & Anti-Injection Scrubber (`src/soc_copilot/core/sanitizer.py` — `SI-12`, `OWASP LLM01`):** Strips ANSI/CSI/OSC/control/zero-width/format characters while preserving raw forensic values, runs shadow-copy NFKC + combining-mark-stripped + confusable-homoglyph scanning (`contains_prompt_injection()`), neutralizes prompt/shell injection markers and token-spoofing attempts in usernames (`[SUSPICIOUS_USER_PAYLOAD_N]`), syslog hostnames (`[SUSPICIOUS_HOST_PAYLOAD_N]`), and trailing free-text commands (`[REDACTED_INJECTION_PAYLOAD]`), tokenizes valid syslog hostnames (`[HOST_N]`), redacts ASCII Luhn-verified Canadian SINs (`[REDACTED_SIN]`), and replaces internal RFC 1918, loopback (`127.0.0.0/8`), and link-local (`169.254.0.0/16`) addresses (`[INTERNAL_HOST_N]`) alongside external IPv4 addresses (`[EXTERNAL_IP_N]`) *before* prompt construction.
+2. **Bidirectional Token Vault & Anti-Injection Scrubber (`src/soc_copilot/core/sanitizer.py` — `SI-12`, `OWASP LLM01`):** Strips ANSI/CSI/OSC/control/zero-width/format characters while preserving raw forensic values, runs shadow-copy NFKC + combining-mark-stripped + confusable-homoglyph scanning (`contains_prompt_injection()`), neutralizes prompt/shell injection markers and token-spoofing attempts in usernames (`[SUSPICIOUS_USER_PAYLOAD_N]`), syslog hostnames (`[SUSPICIOUS_HOST_PAYLOAD_N]`), and trailing free-text commands (`[REDACTED_INJECTION_PAYLOAD]`), tokenizes valid syslog hostnames (`[HOST_N]`), redacts ASCII Luhn-verified Canadian SINs (`[REDACTED_SIN]`), and replaces internal IPv4/IPv6 addresses (RFC 1918, loopback, link-local, ULA — `[INTERNAL_HOST_N]`) alongside external IPv4/IPv6 addresses (`[EXTERNAL_IP_N]`) *before* prompt construction.
 3. **Loopback-Locked Structured Inference (`src/soc_copilot/core/config.py`, `src/soc_copilot/core/llm_client.py` — `CCCS ITSP.80.101`):** `AppConfig` enforces `ALLOWED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}` (rejecting credentials, paths, queries, and control characters), `LocalLLMClient` disables proxy/redirect egress (`trust_env=False`, `follow_redirects=False`), fences telemetry inside `<untrusted_telemetry>` XML tags with strictly $O(L)$ linear tag/comment/CDATA/homoglyph neutralization, and constrains local Ollama (`temperature=0.0`) to an 8-technique `AllowedMitreID` Pydantic JSON schema (`src/soc_copilot/models.py`).
 4. **Deterministic Python `ufw` Synthesis & Hash-Chained Run-Scoped SQLite Audit Trail (`src/soc_copilot/models.py`, `src/soc_copilot/main.py`, `src/soc_copilot/core/db_logger.py` — `AU-2`, `AU-3`, `AU-9`):** The LLM selects only an action enum (`BLOCK_IP`, `RATE_LIMIT_SSH`, `LOCK_USER`, `MONITOR_ONLY`), with optional policy auto-escalation configurable via `--escalate-threshold` / `ESCALATE_THRESHOLD` and automatic `MONITOR_ONLY` protection for both outbound internal-workstation PCAP flows and inbound external-to-internal `WEB_PROTOCOL_C2_FLOW` windows (guarded against 1-SYN HTTPS handshake spoofing via `_is_syn_port_scan()`). Python resolves the target token locally, validates IPv4 targets via `ipaddress.IPv4Address` (blocking `0.0.0.0/8`, loopback, link-local, multicast, reserved, broadcast, `root` lockouts, and shell metacharacters), logs tokenized audit records to `audit_events` with full-row SHA-256 `record_hash` chained via `prev_hash` (`GENESIS` chain) alongside a `run_id`-scoped persistent append-only `token_vault` table enforced by SQLite `BEFORE UPDATE`/`BEFORE DELETE` triggers (`AU-9`), and outputs a Human-in-the-Loop (HITL) triage brief.
 
@@ -33,26 +33,26 @@ Furthermore, passing raw untrusted logs to an LLM exposes the SOC to three criti
 ```mermaid
 flowchart LR
     subgraph Ingest["1. Deterministic Ingestion (SI-4 / AU-2)"]
-        A1["sample_data/*.log\n(Linux auth.log)"] --> P1["src/soc_copilot/parser.py\nparse_auth_log()"]
-        A2["sample_data/*.pcap | *.tsv\n(tshark Flow Export)"] --> P2["src/soc_copilot/parser.py\nparse_pcap_or_tsv()"]
+        A1["sample_data/*.log<br/>(Linux auth.log)"] --> P1["src/soc_copilot/parser.py<br/>parse_auth_log()"]
+        A2["sample_data/*.pcap | *.tsv<br/>(tshark Flow Export)"] --> P2["src/soc_copilot/parser.py<br/>parse_pcap_or_tsv()"]
     end
 
     subgraph Sanitize["2. Sanitization & Anti-Injection Boundary (SI-12 / OWASP LLM01)"]
-        P1 & P2 --> S1["src/soc_copilot/core/sanitizer.py\nLogSanitizer (IP / User / Host / Luhn SIN)"]
-        S1 <-->|"Bidirectional Map\n[EXTERNAL_IP_1], [USER_1]"| V1[("Run-Scoped Local\nToken Vault")]
+        P1 & P2 --> S1["src/soc_copilot/core/sanitizer.py<br/>LogSanitizer (IP / User / Host / Luhn SIN)"]
+        S1 <-->|"Bidirectional Map<br/>[EXTERNAL_IP_1], [USER_1]"| V1[("Run-Scoped Local<br/>Token Vault")]
     end
 
     subgraph AirGap["3. Air-Gapped Inference Zone (CCCS ITSP.80.101)"]
-        S1 -->|"AnomalyWindow JSON\n<untrusted_telemetry>"| C1["core/config.py (Loopback Guard)\n+ core/llm_client.py (trust_env=False)"]
-        C1 --> LLM["Local Ollama (llama3.1:latest)\nPydantic 8-ID MITRE Schema"]
+        S1 -->|"AnomalyWindow JSON<br/>&lt;untrusted_telemetry&gt;"| C1["core/config.py (Loopback Guard)<br/>+ core/llm_client.py (trust_env=False)"]
+        C1 --> LLM["Local Ollama (llama3.1:latest)<br/>Pydantic 8-ID MITRE Schema"]
     end
 
     subgraph Output["4. Deterministic Verification & HITL Output (AU-3 / AU-6 / AU-9)"]
-        LLM -->|"LLMIncidentAssessment"| M1["models.py + main.py\nipaddress Validator & UFW Builder"]
+        LLM -->|"LLMIncidentAssessment"| M1["models.py + main.py<br/>ipaddress Validator & UFW Builder"]
         V1 -.->|"Local Token Resolution"| M1
-        V1 -->|"Persist Run Mapping\n(token_vault)"| DB[("core/db_logger.py\nSQLite WAL: audit_events\n(SHA-256 Chain) + token_vault")]
-        M1 -->|"Tokenized Audit Record\n(audit_events)"| DB
-        M1 --> CLI["Rich CLI Triage Table\n& Markdown Export"]
+        V1 -->|"Persist Run Mapping<br/>(token_vault)"| DB[("core/db_logger.py<br/>SQLite WAL: audit_events<br/>(SHA-256 Chain) + token_vault")]
+        M1 -->|"Tokenized Audit Record<br/>(audit_events)"| DB
+        M1 --> CLI["Rich CLI Triage Table<br/>& Markdown Export"]
     end
 ```
 
@@ -86,7 +86,7 @@ flowchart LR
 ## 5. Quickstart & Reproducible Verification
 
 > **Note for Reviewers:**
-> - **Dependency Pinning & Air-Gapped Installs:** [`requirements.txt`](requirements.txt) strictly pins all top-level dependencies (`ollama==0.6.3`, `pydantic==2.14.3`, `python-dotenv==1.2.4`, `rich==15.0.0`, `pytest==9.2.0`). For strictly air-gapped production deployments, generate a full transitive lockfile with `--hash=sha256:...` (`pip-compile --generate-hashes` / `uv pip compile --generate-hashes`) and install the local package offline with `pip install --no-build-isolation --no-deps -e .` (assuming `setuptools>=68.0` is pre-installed in the environment).
+> - **Dependency Pinning & Air-Gapped Installs:** [`requirements.txt`](requirements.txt) strictly pins all top-level dependencies (`ollama==0.6.3`, `pydantic==2.14.3`, `python-dotenv==1.2.4`, `rich==15.0.0`, `pytest==9.2.0`). For strictly air-gapped production deployments, generate a full transitive lockfile with `--hash=sha256:...` (`pip-compile --generate-hashes` / `uv pip compile --generate-hashes`) and install the local package offline with `pip install --no-build-isolation --no-deps -e .` (assuming `setuptools>=77.0.3` is pre-installed in the environment).
 > - **Runtime Verification:** Tested across **Python 3.11–3.15** (`CI: Ubuntu 3.11–3.13 + Windows 3.13 | Local: 3.15.0` via [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 > - **Zero-Daemon Offline Verification:** Steps **2** (`pytest -v`) and **3** (`--dry-run`) run 100% standalone with **no running Ollama daemon and no `tshark` binary required** (using pre-exported `.tsv` flows and mocked unit tests). Step **4** requires a running local Ollama instance on `127.0.0.1:11434`.
 
@@ -103,7 +103,7 @@ pip install -r requirements.txt
 pip install -e .           # Offline/air-gapped: pip install --no-build-isolation --no-deps -e .
 cp .env.example .env
 
-# 2. Run the 239-test automated pytest suite (matches .github/workflows/ci.yml; no Ollama or tshark required)
+# 2. Run the 264-test automated pytest suite (matches .github/workflows/ci.yml; no Ollama or tshark required)
 pytest -v
 
 # 3. Run in Dry-Run mode (inspect sanitized AnomalyWindows & Token Vault without Ollama; supports `soc-copilot` or `python -m soc_copilot`)
@@ -117,6 +117,30 @@ soc-copilot --auth-log sample_data/ssh_bruteforce_auth.log sample_data/sudo_esca
 
 See [docs/sample_output.md](docs/sample_output.md) for a verified triage report across all three synthetic attack scenarios.
 
+### CLI Flags & `.env` Configuration Reference
+
+At least one of `--auth-log` or `--pcap` is required. Process environment variables take precedence over `.env` values (`src/soc_copilot/core/config.py`), and CLI flags override `.env` where applicable (`src/soc_copilot/main.py`):
+
+| CLI Flag | Default | Valid Range / Behavior |
+| :--- | :--- | :--- |
+| `--auth-log PATH [PATH ...]` | *(none)* | One or more static Linux `auth.log` file paths. |
+| `--pcap PATH [PATH ...]` | *(none)* | One or more `tshark` `.tsv` or `.pcap`/`.pcapng` capture file paths. |
+| `--threshold INT` | `ALERT_THRESHOLD` (`5` auth / `max(ALERT_THRESHOLD, 10)` PCAP) | Minimum events per anomaly window (`1`–`10000`); overrides both auth and PCAP defaults. |
+| `--escalate-threshold INT` | `ESCALATE_THRESHOLD` *(disabled)* | Severity score (`1`–`10`) to auto-escalate `MONITOR_ONLY` to `BLOCK_IP` (skipped for degraded/unsafe windows). |
+| `--model STR` | `OLLAMA_MODEL` (`llama3.1:latest`) | Override local Ollama model tag (non-empty string). |
+| `--dry-run` | `False` | Sanitize and print `AnomalyWindow` JSON + local Token Vault without invoking Ollama or writing to SQLite. |
+| `--export-md PATH` | *(disabled)* | Export Markdown triage brief (or dry-run windows) to `PATH` (`0o600` on POSIX). |
+
+| Environment Variable (`.env.example`) | Default | Allowed Range / Constraints |
+| :--- | :--- | :--- |
+| `OLLAMA_HOST` | `http://127.0.0.1:11434` | `http`/`https` loopback only (`127.0.0.1`, `localhost`, `::1`); port `1`–`65535`; no credentials, path, query, fragment, or control chars. |
+| `OLLAMA_MODEL` | `llama3.1:latest` | Non-empty local Ollama model tag. |
+| `OLLAMA_NUM_CTX` | `4096` | Context window in tokens (`512`–`32768`). |
+| `DB_PATH` | `soc_audit.db` | Path to SQLite WAL audit log (`audit_events`) and `token_vault` database. |
+| `ALERT_THRESHOLD` | `5` | Minimum correlated events per window (`1`–`10000`; PCAP defaults to `max(ALERT_THRESHOLD, 10)`). |
+| `ESCALATE_THRESHOLD` | *(blank / disabled)* | Optional severity score (`1`–`10`) to auto-escalate `MONITOR_ONLY` to `BLOCK_IP`. |
+| `LLM_TIMEOUT_SECONDS` | `60` | Local Ollama HTTP client timeout in seconds (`1`–`600`). |
+
 ---
 
 ## 6. Government of Canada AI Governance, Privacy & Crown Copyright Disclosure
@@ -125,6 +149,7 @@ See [docs/sample_output.md](docs/sample_output.md) for a verified triage report 
 - **TBS [*Directive on Automated Decision-Making*](https://www.canada.ca/en/treasury-board-secretariat/services/policies-directives-standards/directive-automated-decision-making.html) (Human-in-the-Loop):** Operating strictly as an advisory decision aid, this tool never auto-executes firewall or account lockout commands (`OWASP LLM03:2026`). All `ufw` and `usermod` commands are synthesized deterministically in Python (`build_ufw_remediation`) for analyst review.
 - **CCCS [*ITSP.80.101*](https://www.cyber.gc.ca/en/guidance/securely-deploying-ai-network-edge-itsp80101) & [*ITSP.10.033*](https://www.cyber.gc.ca/en/guidance/cyber-security-privacy-risk-management/itsp10033) / [*ITSG-33*](https://www.cyber.gc.ca/en/guidance/it-security-risk-management-lifecycle-approach-itsg-33) Controls:** Maps directly to **`SI-4`** (System Monitoring), **`SI-12`** (PII Minimization — tokenized `audit_events` and LLM prompts; see Section 7 for the local `token_vault` persistence trade-off), **`AU-2`** (Event Logging), **`AU-3`** (Audit Record Content via run-scoped `token_vault` resolution), **`AU-6`** (Automated Audit Review), and **`AU-9`** (Audit Protection via full-row SHA-256 `record_hash` / `prev_hash` hash chaining and SQLite append-only triggers in `src/soc_copilot/core/db_logger.py`).
 - **Licensing, Crown Copyright & Non-Affiliation Notice:** Code is released under the [MIT License](LICENSE); public-sector Crown Copyright and MITRE ATT&CK® trademark disclosures are maintained in [NOTICE](NOTICE). Independent academic portfolio project developed at Sheridan College—not affiliated with or endorsed by the Government of Canada, Treasury Board of Canada Secretariat (TBS), or the Canadian Centre for Cyber Security (CCCS/CSE). Public standards are referenced under non-commercial Crown Copyright provisions ([Canada.ca Terms](https://www.canada.ca/en/transparency/terms.html) / [CCCS Terms](https://www.cyber.gc.ca/en/terms-and-conditions)). All sample datasets in `sample_data/` use synthetic RFC 5737 (`203.0.113.0/24`, `198.51.100.0/24`) and RFC 1918 (`10.0.0.0/8`) addresses with zero real PII.
+- **Security Policy & Vulnerability Reporting:** See [SECURITY.md](SECURITY.md) for the threat model, air-gap boundaries, local-only handling guidance for `soc_audit.db` and exported reports, and private vulnerability disclosure instructions.
 
 ---
 
@@ -132,13 +157,13 @@ See [docs/sample_output.md](docs/sample_output.md) for a verified triage report 
 
 To maintain transparency for Tier-2 SOC engineering reviews, the following architectural trade-offs and hardened behaviors apply to this reference implementation:
 
-1. **Batch Slice Ingestion vs. Streaming File Tailing (`src/soc_copilot/parser.py`):**
-   - `parse_auth_log()` and `parse_pcap_or_tsv()` read static incident log slices via `path.read_text(encoding="utf-8-sig", errors="replace").splitlines()`. While fast and deterministic for forensic triage extracts and PCAP/TSV incident slices, multi-gigabyte production logs would require refactoring ingestion to a streaming line generator (`with path.open(...) as fh:`) paired with a sliding time-window eviction ring buffer or `systemd-journald` / file-tailing cursor.
+1. **Static Log Slice Streaming vs. Continuous File Tailing (`src/soc_copilot/parser.py`):**
+   - `parse_auth_log()` and `parse_pcap_or_tsv()` stream static incident log slices line-by-line via `with path.open("r", encoding="utf-8-sig", errors="replace")` rather than loading entire files into memory at once, keeping memory bounded to active aggregation buckets. Continuous multi-day production monitoring would still require pairing this streaming parser with a sliding time-window eviction ring buffer or a `systemd-journald` / file-tailing cursor.
 2. **Linear $O(L)$ Dictionary-Backed Entity Scrubbing (`src/soc_copilot/core/sanitizer.py`):**
    - Rather than running a separate regex substitution per discovered username/hostname ($O(U \times L)$) or recompiling a growing alternation regex on every new password-spray username ($O(U^2)$ compile cost), `LogSanitizer.sanitize_text()` uses a single static pre-compiled identifier span regex (`ENTITY_SPAN_RE = re.compile(r"[a-zA-Z0-9_.-]+")`) paired with an $O(1)$ hash-table lookup in `self._entity_to_token` (with a lazily compiled fallback pattern only for rare non-POSIX usernames). Residual path/command occurrences (`PWD=/home/<user>`) are scrubbed in strictly linear time (~0.1s for 2,000 distinct sprayed usernames).
 3. **Run-Scoped Persistent `token_vault` (`SI-12` vs. `AU-3`) & Application-Layer `AU-9` Integrity (`src/soc_copilot/core/db_logger.py`):**
-   - `audit_events` stores strictly tokenized telemetry (`SI-12`), while the companion `token_vault` table persists `(run_id, token, real_value)` locally in `soc_audit.db` (`0o600` on POSIX) so post-incident investigators can resolve historical tokens for a specific run (`AU-3`). Because `token_vault` holds plaintext local values and is append-only, treat `soc_audit.db` as Protected B / local-only and segregate or encrypt it (`SQLCipher` / OS disk encryption + retention policy) in production.
-   - `audit_events` chains every row's full-row SHA-256 `record_hash` to the prior row's `prev_hash` (from `"GENESIS"`) inside `BEGIN IMMEDIATE` transactions and enforces `BEFORE UPDATE`/`BEFORE DELETE` SQLite triggers (`AU-9`). Because a privileged local user with filesystem write access to `soc_audit.db` could still modify the file or drop triggers out-of-band, production federal deployments should forward audit events to an off-box WORM/SIEM collector or sign chain heads with an external/HSM-backed HMAC key.
+   - `audit_events` stores strictly tokenized telemetry (`SI-12`), while the companion `token_vault` table persists `(run_id, token, real_value)` locally in `soc_audit.db` (pre-created with `0o600` on POSIX alongside its `-wal`/`-shm` sidecars and `--export-md` reports) so post-incident investigators can resolve historical tokens for a specific run (`AU-3`). Because `token_vault` holds plaintext local values and is append-only, treat `soc_audit.db` as Protected B / local-only and segregate or encrypt it (`SQLCipher` / OS disk encryption + retention policy) in production.
+   - `audit_events` chains every row's full-row SHA-256 `record_hash` to the prior row's `prev_hash` (from `"GENESIS"`) inside `BEGIN IMMEDIATE` transactions and enforces `BEFORE UPDATE`/`BEFORE DELETE` SQLite triggers (`AU-9`); `verify_record_integrity()` fails closed on empty hashes and `verify_chain()` validates the full table in order from `"GENESIS"`. Because a privileged local user with filesystem write access to `soc_audit.db` could still modify the file or drop triggers out-of-band, production federal deployments should forward audit events to an off-box WORM/SIEM collector or sign chain heads with an external/HSM-backed HMAC key.
 4. **Linux Account Lockout Semantics (`sudo usermod -L` vs. SSH Public Keys):**
    - When `recommended_action == "LOCK_USER"`, `build_ufw_remediation()` synthesizes `sudo usermod -L <username>`. In Linux PAM/shadow environments, `usermod -L` prefixes `!` to the password hash in `/etc/shadow`, which disables password authentication (`sudo` password prompts and SSH password logins) but **does not** automatically revoke non-password SSH `authorized_keys` logins or terminate active `sshd`/`pts` sessions (`sample_data/sudo_escalation_auth.log` notably begins with `Accepted publickey for dev_alex`). Exported reports and CLI tables therefore attach an explicit analyst caveat to pair `usermod -L` with `sudo chage -E 0 <username>`, revoking `~/.ssh/authorized_keys`, and terminating active sessions (`sudo loginctl terminate-user <username>`).
 5. **Uncorrelated Local `sudo` Sessions (`[UNKNOWN_SESSION_IP]` vs. Loopback Attribution):**

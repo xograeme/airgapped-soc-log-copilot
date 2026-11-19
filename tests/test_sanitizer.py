@@ -5,7 +5,11 @@ from __future__ import annotations
 import pytest
 
 from soc_copilot.core.sanitizer import (
+    EXISTING_HOST_TOKEN_RE,
+    EXISTING_USER_TOKEN_RE,
     PROMPT_INJECTION_RE,
+    SAFE_HOSTNAME_RE,
+    SAFE_USERNAME_RE,
     USERNAME_INJECTION_RE,
     LogSanitizer,
     is_valid_luhn_sin,
@@ -503,3 +507,93 @@ def test_ansi_private_csi_osc_and_c1_csi_stripped() -> None:
     assert "evil-title" not in cleaned
     assert "31m" not in cleaned
     assert cleaned.endswith("hello")
+
+
+def test_cross_namespace_hostname_ip_and_username_do_not_collide() -> None:
+    sanitizer = LogSanitizer()
+    # IPv4 literal passed as syslog hostname delegates to sanitize_ip -> [INTERNAL_HOST_N]
+    host_ip_tok = sanitizer.sanitize_hostname("10.0.0.5")
+    ip_tok = sanitizer.sanitize_ip("10.0.0.5")
+    assert host_ip_tok == "[INTERNAL_HOST_1]"
+    assert ip_tok == "[INTERNAL_HOST_1]"
+    assert sanitizer.resolve_token("[INTERNAL_HOST_1]") == "10.0.0.5"
+
+    # External IP literal as syslog hostname also delegates to sanitize_ip -> [EXTERNAL_IP_N]
+    ext_host_tok = sanitizer.sanitize_hostname("203.0.113.9")
+    assert ext_host_tok == "[EXTERNAL_IP_1]"
+    assert sanitizer.sanitize_ip("203.0.113.9") == "[EXTERNAL_IP_1]"
+
+    # Identical string used as both hostname and username gets distinct namespace tokens
+    host_tok = sanitizer.sanitize_hostname("ubuntu")
+    user_tok = sanitizer.sanitize_username("ubuntu")
+    assert host_tok == "[HOST_1]"
+    assert user_tok == "[USER_1]"
+    assert host_tok != user_tok
+    assert sanitizer.resolve_token(host_tok) == "ubuntu"
+    assert sanitizer.resolve_token(user_tok) == "ubuntu"
+
+
+@pytest.mark.parametrize("punct_user", [":", "/", "=", ";", "(", ")"])
+def test_punctuation_non_posix_usernames_do_not_corrupt_subsequent_lines(punct_user: str) -> None:
+    sanitizer = LogSanitizer()
+    bad_tok = sanitizer.sanitize_username(punct_user)
+    assert bad_tok == "[SUSPICIOUS_USER_PAYLOAD_1]"
+
+    clean_line = (
+        "Nov 05 01:02:03 gc-srv01 sshd[123]: Failed password for alice from 198.51.100.10 "
+        "port 44123 ; COMMAND=/usr/bin/ls (ok)"
+    )
+    sanitized = sanitizer.sanitize_text(clean_line)
+    assert "01:02:03" in sanitized
+    assert "sshd[123]:" in sanitized
+    assert "COMMAND=/usr/bin/ls (ok)" in sanitized
+    assert "[SUSPICIOUS_USER_PAYLOAD_1]" not in sanitized
+
+
+def test_reserved_auth_log_keywords_as_usernames_do_not_clobber_subsequent_lines() -> None:
+    sanitizer = LogSanitizer()
+    probe = "Nov 05 01:02:03 gc-srv01 sshd[123]: Failed password for invalid user password from 198.51.100.10 port 40001 ssh2"
+    out1 = sanitizer.sanitize_text(probe)
+    assert "Failed password for invalid user [USER_1] from [EXTERNAL_IP_1]" in out1
+
+    next_line = "Nov 05 01:02:04 gc-srv01 sshd[123]: Failed password for invalid user alice from 198.51.100.10 port 40002 ssh2"
+    out2 = sanitizer.sanitize_text(next_line)
+    assert "Failed password for invalid user [USER_2] from [EXTERNAL_IP_1] port 40002 ssh2" in out2
+
+
+def test_ipv6_tokenization_preserves_timestamps_macs_and_namespaces() -> None:
+    sanitizer = LogSanitizer()
+    # Internal IPv6: loopback, link-local (with/without scope), ULA, IPv4-mapped RFC1918
+    assert sanitizer.sanitize_ip("::1").startswith("[INTERNAL_HOST_")
+    assert sanitizer.sanitize_ip("fe80::1").startswith("[INTERNAL_HOST_")
+    assert sanitizer.sanitize_ip("fe80::1%eth0").startswith("[INTERNAL_HOST_")
+    assert sanitizer.sanitize_ip("fd12:3456:789a::1").startswith("[INTERNAL_HOST_")
+    assert sanitizer.sanitize_ip("::ffff:10.0.0.1").startswith("[INTERNAL_HOST_")
+    # External IPv6: RFC 3849 doc/test, global unicast, IPv4-mapped RFC 5737
+    assert sanitizer.sanitize_ip("2001:db8::1").startswith("[EXTERNAL_IP_")
+    assert sanitizer.sanitize_ip("2606:4700:4700::1111").startswith("[EXTERNAL_IP_")
+    assert sanitizer.sanitize_ip("::ffff:203.0.113.5").startswith("[EXTERNAL_IP_")
+
+    s2 = LogSanitizer()
+    line = (
+        "Nov 05 03:14:27 gc-srv01 sudo: dev_alex : "
+        "rhost=2001:db8::1 COMMAND=/usr/sbin/tcpdump host ::ffff:10.0.0.1 and "
+        "from 2606:4700:4700::1111: mac=aa:bb:cc:dd:ee:ff mod=Net::SSH"
+    )
+    sanitized = s2.sanitize_text(line)
+    assert "03:14:27" in sanitized
+    assert "aa:bb:cc:dd:ee:ff" in sanitized
+    assert "Net::SSH" in sanitized
+    assert "2001:db8::1" not in sanitized
+    assert "10.0.0.1" not in sanitized
+    assert "2606:4700:4700::1111" not in sanitized
+    assert "rhost=[EXTERNAL_IP_1]" in sanitized
+    assert "host [INTERNAL_HOST_1]" in sanitized
+    assert "from [EXTERNAL_IP_2]:" in sanitized
+
+
+def test_end_of_string_regexes_reject_trailing_newline() -> None:
+    assert SAFE_USERNAME_RE.match("alice\n") is None
+    assert SAFE_HOSTNAME_RE.match("gc-srv01\n") is None
+    assert EXISTING_USER_TOKEN_RE.match("[USER_1]\n") is None
+    assert EXISTING_HOST_TOKEN_RE.match("[HOST_1]\n") is None

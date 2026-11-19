@@ -59,6 +59,7 @@ class AppConfig:
             )
         if not isinstance(self.ollama_model, str) or not self.ollama_model.strip():
             raise ValueError("Configuration error: OLLAMA_MODEL must be a non-empty string.")
+        object.__setattr__(self, "ollama_model", self.ollama_model.strip())
         if self.ollama_num_ctx < 512 or self.ollama_num_ctx > 32768:
             raise ValueError(
                 f"OLLAMA_NUM_CTX must be between 512 and 32768, got {self.ollama_num_ctx}."
