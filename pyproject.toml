@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "airgapped-soc-log-copilot"
+version = "1.0.0"
+description = "Air-Gapped SOC Log & PCAP Triage Copilot aligned with CCCS ITSP.80.101 and ITSP.10.033"
+readme = "README.md"
+requires-python = ">=3.11,<3.16"
+license = { text = "MIT" }
+dependencies = [
+    "ollama==0.6.3",
+    "pydantic==2.14.3",
+    "python-dotenv==1.2.4",
+    "rich==15.0.0",
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+]
+
+[project.scripts]
+soc-copilot = "soc_copilot.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["soc_copilot*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

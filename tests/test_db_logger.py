@@ -1,0 +1,310 @@
+"""Unit tests for SQLite AuditLogger (ITSP.10.033 AU-2 / AU-3 / AU-9 / SI-12)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import pytest
+
+from soc_copilot.core.db_logger import AuditLogger
+from soc_copilot.models import TriageBrief
+
+
+def test_audit_logger_creates_table_and_logs_event(tmp_path: Path) -> None:
+    db_file = tmp_path / "logs" / "soc_audit.db"
+    logger = AuditLogger(db_file)
+
+    raw_payload = '{"offending_ip_token": "[EXTERNAL_IP_1]", "event_count": 18}'
+    row_id = logger.log_event(
+        event_type="T1110.001",
+        raw_input=raw_payload,
+        risk_score=8,
+        action_taken="sudo ufw insert 1 deny from 203.0.113.45 to any comment 'SOC-001'",
+        details={"confidence": "High", "target_token": "[EXTERNAL_IP_1]"},
+    )
+
+    assert row_id == 1
+    events = logger.fetch_recent_events(limit=5)
+    assert len(events) == 1
+    row = events[0]
+    assert row["project"] == "airgapped-soc-copilot"
+    assert row["event_type"] == "T1110.001"
+    assert row["risk_score"] == 8
+    assert len(row["input_hash"]) == 64
+    assert logger.verify_record_integrity(row_id, raw_payload) is True
+    assert logger.verify_record_integrity(row_id, "tampered-payload") is False
+
+
+def test_audit_logger_accepts_pydantic_model_details(tmp_path: Path) -> None:
+    logger = AuditLogger(tmp_path / "soc_audit.db")
+    brief = TriageBrief(
+        incident_id="INC-001",
+        attack_summary="TCP SYN port scan across 20 ports.",
+        mitre_attack_id="T1046",
+        mitre_name="Network Service Discovery",
+        mitre_tactic="Discovery",
+        mitre_url="https://attack.mitre.org/techniques/T1046/",
+        severity_score=6,
+        confidence="High",
+        recommended_action="BLOCK_IP",
+        target_token="[EXTERNAL_IP_1]",
+        resolved_target="[EXTERNAL_IP_1]",
+        event_count=20,
+        log_injection_alert=False,
+        ufw_remediation_command="sudo ufw insert 1 deny from 198.51.100.77 to any comment 'INC-001'",
+    )
+
+    row_id = logger.log_event(
+        event_type=brief.mitre_attack_id,
+        raw_input="portscan_tshark.tsv",
+        risk_score=brief.severity_score,
+        action_taken=brief.recommended_action,
+        details=brief,
+    )
+    assert row_id == 1
+    stored = json.loads(logger.fetch_recent_events()[0]["details_json"])
+    assert stored["incident_id"] == "INC-001"
+    assert stored["mitre_attack_id"] == "T1046"
+
+
+def test_audit_logger_sql_injection_resilience(tmp_path: Path) -> None:
+    logger = AuditLogger(tmp_path / "soc_audit.db")
+    adversarial_action = "BLOCK_IP'; DROP TABLE audit_events; --"
+    row_id = logger.log_event(
+        event_type="T1110.001",
+        raw_input="test",
+        risk_score=9,
+        action_taken=adversarial_action,
+        details={"note": "sql injection test"},
+    )
+    assert row_id == 1
+    events = logger.fetch_recent_events()
+    assert events[0]["action_taken"] == adversarial_action
+
+
+def test_audit_logger_rejects_out_of_range_risk_score(tmp_path: Path) -> None:
+    logger = AuditLogger(tmp_path / "soc_audit.db")
+    with pytest.raises(ValueError, match="risk_score must be between 0 and 10"):
+        logger.log_event(
+            event_type="T1046",
+            raw_input="test",
+            risk_score=15,
+            action_taken="MONITOR_ONLY",
+            details={},
+        )
+
+
+def test_audit_logger_persists_and_resolves_token_vault_across_instances(tmp_path: Path) -> None:
+    db_file = tmp_path / "soc_audit.db"
+    logger1 = AuditLogger(db_file)
+    logger1.save_token_mappings(
+        {
+            "[EXTERNAL_IP_1]": "203.0.113.45",
+            "[HOST_1]": "gc-srv01",
+            "[USER_1]": "dev_alex",
+        }
+    )
+
+    # Simulate a separate auditor process opening the SQLite DB after the first process exits (2c)
+    logger2 = AuditLogger(db_file)
+    assert logger2.resolve_audit_token("[EXTERNAL_IP_1]") == "203.0.113.45"
+    assert logger2.resolve_audit_token("[HOST_1]") == "gc-srv01"
+    assert logger2.resolve_audit_token("[USER_1]") == "dev_alex"
+    assert logger2.resolve_audit_token("[EXTERNAL_IP_999]") is None
+
+
+def test_cross_run_token_collision_preserves_audit_history(tmp_path: Path) -> None:
+    """Regression: Run 2 [EXTERNAL_IP_1] must not overwrite Run 1 [EXTERNAL_IP_1] in token_vault."""
+    db_file = tmp_path / "soc_audit.db"
+
+    logger_run1 = AuditLogger(db_file, run_id="run-001")
+    logger_run1.save_token_mappings({"[EXTERNAL_IP_1]": "203.0.113.45"})
+    row1 = logger_run1.log_event(
+        event_type="T1110.003",
+        raw_input='{"offending_ip_token": "[EXTERNAL_IP_1]"}',
+        risk_score=8,
+        action_taken="BLOCK_IP: sudo ufw insert 1 deny from [EXTERNAL_IP_1] to any comment 'SOC-001'",
+        details={"target_token": "[EXTERNAL_IP_1]"},
+    )
+
+    logger_run2 = AuditLogger(db_file, run_id="run-002")
+    logger_run2.save_token_mappings({"[EXTERNAL_IP_1]": "192.0.2.99"})
+    row2 = logger_run2.log_event(
+        event_type="T1046",
+        raw_input='{"offending_ip_token": "[EXTERNAL_IP_1]"}',
+        risk_score=6,
+        action_taken="BLOCK_IP: sudo ufw insert 1 deny from [EXTERNAL_IP_1] to any comment 'SOC-001'",
+        details={"target_token": "[EXTERNAL_IP_1]"},
+    )
+
+    auditor = AuditLogger(db_file)
+    assert auditor.resolve_audit_token("[EXTERNAL_IP_1]", run_id="run-001") == "203.0.113.45"
+    assert auditor.resolve_audit_token("[EXTERNAL_IP_1]", run_id="run-002") == "192.0.2.99"
+    assert auditor.resolve_token_for_event(row1, "[EXTERNAL_IP_1]") == "203.0.113.45"
+    assert auditor.resolve_token_for_event(row2, "[EXTERNAL_IP_1]") == "192.0.2.99"
+
+
+def test_self_verifiable_record_integrity_and_append_only_triggers(tmp_path: Path) -> None:
+    """Verify AU-9 self-contained hash verification and append-only SQLite triggers."""
+    import sqlite3
+
+    db_file = tmp_path / "soc_audit.db"
+    logger = AuditLogger(db_file)
+    logger.save_token_mappings({"[EXTERNAL_IP_1]": "203.0.113.45"})
+    row_id = logger.log_event(
+        event_type="T1110.001",
+        raw_input='{"offending_ip_token": "[EXTERNAL_IP_1]", "event_count": 10}',
+        risk_score=8,
+        action_taken="BLOCK_IP",
+        details={"incident_id": "SOC-001"},
+    )
+
+    # Self-verifiable from DB alone without passing expected_input externally
+    assert logger.verify_record_integrity(row_id) is True
+
+    with sqlite3.connect(db_file) as conn:
+        with pytest.raises(sqlite3.IntegrityError, match="AU-9 violation"):
+            conn.execute("UPDATE audit_events SET risk_score = 1 WHERE id = ?", (row_id,))
+        with pytest.raises(sqlite3.IntegrityError, match="AU-9 violation"):
+            conn.execute("DELETE FROM audit_events WHERE id = ?", (row_id,))
+        with pytest.raises(sqlite3.IntegrityError, match="AU-9 violation"):
+            conn.execute("UPDATE token_vault SET real_value = '1.2.3.4'")
+        with pytest.raises(sqlite3.IntegrityError, match="AU-9 violation"):
+            conn.execute("DELETE FROM token_vault")
+
+
+def test_verify_record_integrity_empty_raw_input_and_limit_validation(tmp_path: Path) -> None:
+    logger = AuditLogger(tmp_path / "soc_audit.db")
+    row_id = logger.log_event(
+        event_type="T1046",
+        raw_input="",
+        risk_score=1,
+        action_taken="MONITOR_ONLY",
+        details={},
+    )
+    assert logger.verify_record_integrity(row_id) is True
+    assert logger.verify_record_integrity(row_id, expected_input="") is True
+    assert logger.verify_record_integrity(row_id, expected_input="non-empty") is False
+    assert logger.verify_record_integrity(99999) is False
+
+    with pytest.raises(ValueError, match="limit must be >= 1"):
+        logger.fetch_recent_events(limit=0)
+    with pytest.raises(ValueError, match="limit must be >= 1"):
+        logger.fetch_recent_events(limit=-1)
+
+
+def test_record_hash_chain_detects_non_input_field_tampering_and_chain_break(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_file = tmp_path / "soc_audit.db"
+    logger = AuditLogger(db_file)
+    row1 = logger.log_event(
+        event_type="T1110.001",
+        raw_input='{"event_count": 10}',
+        risk_score=8,
+        action_taken="BLOCK_IP",
+        details={"incident_id": "SOC-001"},
+    )
+    row2 = logger.log_event(
+        event_type="T1046",
+        raw_input='{"event_count": 20}',
+        risk_score=6,
+        action_taken="MONITOR_ONLY",
+        details={"incident_id": "SOC-002"},
+    )
+
+    events = logger.fetch_recent_events(limit=2)
+    assert events[1]["prev_hash"] == "GENESIS"
+    assert len(events[1]["record_hash"]) == 64
+    assert events[0]["prev_hash"] == events[1]["record_hash"]
+    assert logger.verify_record_integrity(row1) is True
+    assert logger.verify_record_integrity(row2) is True
+
+    # Tampering with risk_score/action_taken/details_json after dropping trigger MUST fail verification
+    with sqlite3.connect(db_file) as conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_update")
+        conn.execute(
+            "UPDATE audit_events SET risk_score = 1, action_taken = 'MONITOR_ONLY', details_json = '{}' WHERE id = ?",
+            (row1,),
+        )
+    assert logger.verify_record_integrity(row1) is False
+
+    # Deleting row1 breaks chain linkage for row2
+    with sqlite3.connect(db_file) as conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_delete")
+        conn.execute("DELETE FROM audit_events WHERE id = ?", (row1,))
+    assert logger.verify_record_integrity(row2) is False
+
+
+def test_legacy_db_migration_is_atomic_and_preserves_legacy_records(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_file = tmp_path / "legacy_soc.db"
+    with sqlite3.connect(db_file) as conn:
+        conn.execute(
+            """
+            CREATE TABLE audit_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                project TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                input_hash TEXT NOT NULL,
+                risk_score INTEGER NOT NULL,
+                action_taken TEXT NOT NULL,
+                details_json TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE token_vault (
+                token TEXT PRIMARY KEY,
+                real_value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        legacy_payload = '{"offending_ip_token": "[EXTERNAL_IP_1]"}'
+        conn.execute(
+            """
+            INSERT INTO audit_events (timestamp, project, event_type, input_hash, risk_score, action_taken, details_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "2026-01-01T00:00:00+00:00",
+                "airgapped-soc-copilot",
+                "T1046",
+                AuditLogger.compute_sha256(legacy_payload),
+                6,
+                "BLOCK_IP",
+                "{}",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO token_vault (token, real_value, updated_at) VALUES (?, ?, ?)",
+            ("[EXTERNAL_IP_1]", "203.0.113.55", "2026-01-01T00:00:00+00:00"),
+        )
+
+    logger = AuditLogger(db_file)
+    assert logger.resolve_token_for_event(1, "[EXTERNAL_IP_1]") == "203.0.113.55"
+    assert logger.verify_record_integrity(1, expected_input=legacy_payload) is True
+
+    new_id = logger.log_event(
+        event_type="T1110.001",
+        raw_input='{"event_count": 7}',
+        risk_score=7,
+        action_taken="BLOCK_IP",
+        details={"incident_id": "SOC-002"},
+    )
+    assert logger.verify_record_integrity(new_id) is True
+
+
+def test_save_token_mappings_raises_on_conflicting_run_id_reuse(tmp_path: Path) -> None:
+    db_file = tmp_path / "soc_audit.db"
+    logger = AuditLogger(db_file, run_id="shared-run")
+    logger.save_token_mappings({"[EXTERNAL_IP_1]": "203.0.113.10"})
+    # Re-saving identical mapping is idempotent
+    logger.save_token_mappings({"[EXTERNAL_IP_1]": "203.0.113.10"})
+    # Re-saving conflicting value under same run_id raises AU-9 conflict
+    with pytest.raises(ValueError, match="AU-9 conflict"):
+        logger.save_token_mappings({"[EXTERNAL_IP_1]": "198.51.100.99"})

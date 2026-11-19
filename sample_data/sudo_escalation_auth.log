@@ -1,0 +1,8 @@
+Nov 05 04:02:11 gc-srv01 sshd[5210]: Accepted publickey for dev_alex from 10.0.0.25 port 51234 ssh2
+Nov 05 04:02:45 gc-srv01 sudo: dev_alex : user NOT in sudoers ; TTY=pts/1 ; PWD=/home/dev_alex ; USER=root ; COMMAND=/bin/cat /etc/shadow
+Nov 05 04:03:01 gc-srv01 sudo: dev_alex : 3 incorrect password attempts ; TTY=pts/1 ; PWD=/home/dev_alex ; USER=root ; COMMAND=/usr/sbin/usermod -aG sudo dev_alex
+Nov 05 04:03:15 gc-srv01 sudo: pam_unix(sudo:auth): authentication failure; logname=dev_alex uid=1002 euid=0 tty=/dev/pts/1 ruser=dev_alex rhost=10.0.0.25 user=root
+Nov 05 04:03:30 gc-srv01 sshd[5210]: Accepted publickey for dev_alex from 10.0.0.25 port 51235 ssh2
+Nov 05 04:03:45 gc-srv01 sudo: dev_alex : user NOT in sudoers ; TTY=pts/1 ; PWD=/home/dev_alex ; USER=root ; COMMAND=/bin/cat /etc/shadow
+Nov 05 04:04:01 gc-srv01 sudo: dev_alex : 3 incorrect password attempts ; TTY=pts/1 ; PWD=/home/dev_alex ; USER=root ; COMMAND=/usr/sbin/usermod -aG sudo dev_alex
+Nov 05 04:04:15 gc-srv01 sudo: pam_unix(sudo:auth): authentication failure; logname=dev_alex uid=1002 euid=0 tty=/dev/pts/1 ruser=dev_alex rhost=10.0.0.25 user=root
