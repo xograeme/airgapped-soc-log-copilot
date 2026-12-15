@@ -3,7 +3,7 @@
 ![Python 3.11–3.15](https://img.shields.io/badge/Python-3.11--3.15%20(CI%3A%203.11--3.13%20%7C%20Local%3A%203.15.0)-blue)
 ![CI Workflow](https://img.shields.io/badge/CI-GitHub%20Actions%20(Ubuntu%20%2B%20Windows%20Pytest)-brightgreen)
 ![Ollama](https://img.shields.io/badge/LLM-Local%20Ollama%20(127.0.0.1)-success)
-![Tests](https://img.shields.io/badge/Pytest-264%20Passing-brightgreen)
+![Tests](https://img.shields.io/badge/Pytest-272%20Passing-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue)
 ![GoC Alignment](https://img.shields.io/badge/Controls-ITSP.10.033%20%7C%20ITSP.80.101-red)
 
@@ -103,7 +103,7 @@ pip install -r requirements.txt
 pip install -e .           # Offline/air-gapped: pip install --no-build-isolation --no-deps -e .
 cp .env.example .env
 
-# 2. Run the 264-test automated pytest suite (matches .github/workflows/ci.yml; no Ollama or tshark required)
+# 2. Run the 272-test automated pytest suite (matches .github/workflows/ci.yml; no Ollama or tshark required)
 pytest -v
 
 # 3. Run in Dry-Run mode (inspect sanitized AnomalyWindows & Token Vault without Ollama; supports `soc-copilot` or `python -m soc_copilot`)

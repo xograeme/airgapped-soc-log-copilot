@@ -115,7 +115,9 @@ def test_ipv6_loopback_host_is_accepted() -> None:
         "http://127.0.0.1:11434\t",
         "http://127.0.0.1:11434/extra",
         "http://127.0.0.1:11434?a=1",
+        "http://127.0.0.1:11434?",
         "http://127.0.0.1:11434#frag",
+        "http://127.0.0.1:11434#",
     ],
 )
 def test_url_credentials_and_invalid_ports_rejected(bad_host: str) -> None:

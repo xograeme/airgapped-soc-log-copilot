@@ -78,7 +78,6 @@ ACK_TRUE_VALUES = {"1", "true", "0x00000001", "0x01", "set"}
 class _AggregationBucket:
     """Internal accumulator for grouping events per offending source IP and target host."""
 
-    source_type: str
     offending_ip_token: str
     target_host_token: str
     target_user_tokens: list[str] = field(default_factory=list)
@@ -251,7 +250,6 @@ def parse_auth_log(
             bucket = buckets.get(bucket_key)
             if bucket is None:
                 bucket = _AggregationBucket(
-                    source_type="auth_log",
                     offending_ip_token=ip_token,
                     target_host_token=target_host,
                 )
@@ -394,9 +392,9 @@ def _parse_tsv_lines(
     poisoned_ips: set[str] = set()
 
     for raw_line in raw_lines:
-        cleaned_line = sanitizer.strip_control_chars(raw_line.strip())
+        cleaned_line = sanitizer.strip_control_chars(raw_line.rstrip("\r\n"))
         trimmed = cleaned_line[:MAX_LINE_LENGTH]
-        if not trimmed or trimmed.startswith("frame.time_epoch"):
+        if not trimmed.strip() or trimmed.lstrip().startswith("frame.time_epoch"):
             continue
 
         # Scan the full untruncated row for prompt-injection phrases before 300-char slicing
@@ -455,7 +453,6 @@ def _parse_tsv_lines(
         bucket = buckets.get(key)
         if bucket is None:
             bucket = _AggregationBucket(
-                source_type="pcap_flow",
                 offending_ip_token=src_token,
                 target_host_token=dst_token,
             )

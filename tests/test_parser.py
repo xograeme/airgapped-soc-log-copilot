@@ -712,3 +712,15 @@ def test_sshd_session_failed_publickey_and_keyboard_interactive_are_parsed(
 def test_epoch_regex_rejects_trailing_newline() -> None:
     assert EPOCH_RE.match("1730777000.1") is not None
     assert EPOCH_RE.match("1730777000.1\n") is None
+
+
+def test_parse_tsv_preserves_row_with_empty_trailing_ack_column(tmp_path: Path) -> None:
+    tsv_file = tmp_path / "empty_ack.tsv"
+    tsv_file.write_text(
+        "frame.time_epoch\tip.src\tip.dst\ttcp.dstport\ttcp.flags.syn\ttcp.flags.ack\n"
+        "1730777000.1\t198.51.100.77\t10.0.0.10\t22\t1\t\n",
+        encoding="utf-8",
+    )
+    windows = parse_pcap_or_tsv(tsv_file, LogSanitizer(), threshold=1)
+    assert len(windows) == 1
+    assert windows[0].event_breakdown == {"TCP_SYN_SCAN_PROBE": 1}

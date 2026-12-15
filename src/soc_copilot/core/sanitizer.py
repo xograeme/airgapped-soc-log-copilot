@@ -396,7 +396,10 @@ class LogSanitizer:
         """Strip ANSI/CSI/OSC escape sequences and ASCII/C1 control/format characters without mutating non-ASCII text."""
         cleaned = ANSI_ESCAPE_RE.sub("", text)
         cleaned = CONTROL_CHAR_RE.sub("", cleaned)
-        return FORMAT_CHAR_RE.sub("", cleaned)
+        cleaned = FORMAT_CHAR_RE.sub("", cleaned)
+        if not cleaned.isascii():
+            cleaned = "".join(ch for ch in cleaned if unicodedata.category(ch) != "Cf")
+        return cleaned
 
     def sanitize_ip(self, ip_str: str) -> str:
         """Tokenize an IPv4 or IPv6 address into [INTERNAL_HOST_N] or [EXTERNAL_IP_N]."""
@@ -498,7 +501,7 @@ class LogSanitizer:
             ordered_keys = sorted(self._non_posix_entity_to_token, key=len, reverse=True)
             escaped = [re.escape(k) for k in ordered_keys]
             self._non_posix_re = re.compile(
-                f"{TOKEN_RE.pattern}|(?<![A-Za-z0-9_])(?:{'|'.join(escaped)})(?![A-Za-z0-9_])"
+                f"({TOKEN_RE.pattern})|(?<![A-Za-z0-9_])(?:{'|'.join(escaped)})(?![A-Za-z0-9_])"
             )
             self._non_posix_dirty = False
         return self._non_posix_re
@@ -559,7 +562,7 @@ class LogSanitizer:
         if non_posix_re is not None:
             non_posix_map = self._non_posix_entity_to_token
             body = non_posix_re.sub(
-                lambda m: non_posix_map.get(m.group(0), m.group(0)),
+                lambda m: m.group(1) if m.group(1) is not None else non_posix_map.get(m.group(0), m.group(0)),
                 body,
             )
 

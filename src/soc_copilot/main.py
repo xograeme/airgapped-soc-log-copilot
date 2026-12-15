@@ -317,7 +317,7 @@ def _sanitize_md_prose(value: str) -> str:
     """Neutralize raw HTML and Markdown image/link/heading/fence injection without mangling normal prose."""
     cleaned = re.sub(r"[\r\n]+", " ", value).strip()
     cleaned = cleaned.replace("<", "&lt;").replace(">", "&gt;")
-    cleaned = cleaned.replace("```", "'''")
+    cleaned = cleaned.replace("```", "'''").replace("~~~", "'''")
     cleaned = cleaned.replace("![", "\\![")
     cleaned = cleaned.replace("](", "]\\(")
     cleaned = re.sub(r"^(#+)(?=\s|$)", r"\\\1", cleaned)
@@ -329,16 +329,21 @@ def _write_private_markdown(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
+        if hasattr(os, "fchmod"):
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
         fh = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
     except Exception:
         os.close(fd)
         raise
     with fh:
         fh.write(content)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
 
 
 def format_markdown_report(
@@ -530,7 +535,7 @@ def run_pipeline(
     out_console: Console = console,
 ) -> tuple[list[AnomalyWindow], list[TriageBrief], LogSanitizer]:
     """Execute the end-to-end parsing, sanitization, LLM triage, and SQLite audit pipeline."""
-    cfg = config or load_config()
+    cfg = config if config is not None else load_config()
     sanitizer = LogSanitizer()
     windows: list[AnomalyWindow] = []
 
@@ -568,8 +573,19 @@ def run_pipeline(
             )
         return windows, [], sanitizer
 
-    client = llm_client or LocalLLMClient(cfg)
-    logger = db_logger or AuditLogger(cfg.db_path)
+    if not windows:
+        out_console.print("[dim]No anomaly windows met the configured threshold.[/dim]")
+        if export_md is not None:
+            _write_private_markdown(
+                Path(export_md),
+                format_markdown_report(
+                    [], [], sanitizer, model_name=cfg.ollama_model, ollama_host=cfg.ollama_host
+                ),
+            )
+        return [], [], sanitizer
+
+    client = llm_client if llm_client is not None else LocalLLMClient(cfg)
+    logger = db_logger if db_logger is not None else AuditLogger(cfg.db_path)
     logger.save_token_mappings(sanitizer.token_to_real)
     briefs: list[TriageBrief] = []
     degraded_count = 0
@@ -665,12 +681,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--auth-log",
         type=Path,
+        action="extend",
         nargs="+",
         help="Path(s) to static Linux auth.log file(s)",
     )
     parser.add_argument(
         "--pcap",
         type=Path,
+        action="extend",
         nargs="+",
         help="Path(s) to static tshark .tsv or .pcap file(s)",
     )
@@ -717,7 +735,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             config=cfg,
         )
         return 0
-    except (FileNotFoundError, ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
+    except KeyboardInterrupt:
+        Console(stderr=True).print("\n[yellow]Interrupted.[/yellow]")
+        return 130
+    except (ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
         Console(stderr=True).print(f"[bold red]Error:[/bold red] {escape(str(exc))}")
         return 1
 

@@ -65,6 +65,7 @@ def test_generate_structured_validates_schema_and_fences_input() -> None:
     assert result.target_token == "[EXTERNAL_IP_1]"
 
     call_kwargs = mock_ollama.chat.call_args.kwargs
+    assert call_kwargs["stream"] is False
     assert call_kwargs["options"] == {"temperature": 0.0, "num_ctx": 4096}
     assert "<untrusted_telemetry>" in call_kwargs["messages"][1]["content"]
 
@@ -303,3 +304,20 @@ def test_wrap_untrusted_telemetry_does_not_swallow_across_json_lines_or_quotes()
     inner_raw = wrapped_raw.removeprefix("<untrusted_telemetry>\n").removesuffix("\n</untrusted_telemetry>")
     assert '"line [STRIPPED_XML_TAG]"' in inner_raw
     assert "second line -> kept" in inner_raw
+
+
+def test_wrap_untrusted_telemetry_breaks_newline_split_xml_tag_and_falsy_client_respected() -> None:
+    wrapped = LocalLLMClient.wrap_untrusted_telemetry("hi <\n/untrusted_telemetry> bye")
+    inner = wrapped.removeprefix("<untrusted_telemetry>\n").removesuffix("\n</untrusted_telemetry>")
+    assert "<\n/untrusted_telemetry>" not in inner
+    assert "[STRIPPED_XML_TAG]\n/untrusted_telemetry> bye" in inner
+
+    class _FalsyClient:
+        def __bool__(self) -> bool:
+            return False
+
+    fake = _FalsyClient()
+    llm = LocalLLMClient(AppConfig(), client=fake)
+    assert llm._client is fake
+    assert "WEB_PROTOCOL_C2_FLOW" in build_soc_system_prompt()
+    assert "T1071.001 (recommended_action: MONITOR_ONLY)" in build_soc_system_prompt()

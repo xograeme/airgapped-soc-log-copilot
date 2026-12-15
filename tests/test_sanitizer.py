@@ -597,3 +597,19 @@ def test_end_of_string_regexes_reject_trailing_newline() -> None:
     assert SAFE_HOSTNAME_RE.match("gc-srv01\n") is None
     assert EXISTING_USER_TOKEN_RE.match("[USER_1]\n") is None
     assert EXISTING_HOST_TOKEN_RE.match("[HOST_1]\n") is None
+
+
+def test_spoofed_token_username_does_not_overwrite_genuine_tokens_and_strips_all_cf() -> None:
+    sanitizer = LogSanitizer()
+    sanitizer.sanitize_hostname("gc-srv01")
+    sanitizer.sanitize_username("alice")
+    sanitizer.sanitize_username("[HOST_1]")
+    sanitizer.sanitize_username("[USER_1]")
+
+    clean_line = "Nov 05 03:14:10 gc-srv01 sshd[1]: Failed password for alice from 203.0.113.5"
+    out = sanitizer.sanitize_text(clean_line)
+    assert out.startswith("Nov 05 03:14:10 [HOST_1] sshd[1]: Failed password for [USER_1] from [EXTERNAL_IP_1]")
+    assert "[SUSPICIOUS_USER_PAYLOAD_" not in out
+
+    # All Unicode Cf characters (e.g. Arabic Letter Mark U+061C) are stripped
+    assert sanitizer.strip_control_chars("a\u061cb") == "ab"

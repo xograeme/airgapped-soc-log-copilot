@@ -28,7 +28,6 @@ class AuditLogger:
         self.run_id: str = run_id if run_id is not None else uuid.uuid4().hex
         self._ensure_private_file(self.db_path)
         self.init_db()
-        self._restrict_companion_files()
 
     @staticmethod
     def _ensure_private_file(path: Path) -> None:

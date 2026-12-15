@@ -807,7 +807,7 @@ def test_markdown_report_sanitizes_html_and_markdown_injection_in_summary_and_mo
         attack_summary=(
             "# Fake Heading <img src=https://evil.example/x> "
             "![exfil](https://evil.example/leak) [click](https://evil.example) "
-            "\n## Injected Section ```bash"
+            "\n## Injected Section ```bash ~~~sh"
         ),
         mitre_attack_id="T1110.001",
         severity_score=7,
@@ -828,6 +828,7 @@ def test_markdown_report_sanitizes_html_and_markdown_injection_in_summary_and_mo
     assert "\n## Injected Section" not in md
     assert "\n# Fake Heading" not in md
     assert "\\# Fake Heading" in md
+    assert "~~~" not in md
 
     # Normal SOC prose (matching docs/sample_output.md) must remain untouched
     normal_prose = (
@@ -854,21 +855,30 @@ def test_export_md_creates_file_with_0o600_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     md_path = tmp_path / "private_report.md"
+    events: list[str] = []
     open_modes: list[tuple[Path, int]] = []
     chmod_modes: list[tuple[Path, int]] = []
     real_open = os.open
     real_chmod = os.chmod
+    real_fdopen = os.fdopen
 
     def _spy_open(path: os.PathLike[str] | str, flags: int, mode: int = 0o777) -> int:
         open_modes.append((Path(path), mode))
+        events.append("open")
         return real_open(path, flags, mode)
 
     def _spy_chmod(path: os.PathLike[str] | str, mode: int) -> None:
         chmod_modes.append((Path(path), mode))
+        events.append("chmod")
         real_chmod(path, mode)
+
+    def _spy_fdopen(fd: int, *args: object, **kwargs: object) -> object:
+        events.append("fdopen")
+        return real_fdopen(fd, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr("soc_copilot.main.os.open", _spy_open)
     monkeypatch.setattr("soc_copilot.main.os.chmod", _spy_chmod)
+    monkeypatch.setattr("soc_copilot.main.os.fdopen", _spy_fdopen)
 
     run_pipeline(
         pcap=SAMPLE_DATA_DIR / "portscan_tshark.tsv",
@@ -880,6 +890,7 @@ def test_export_md_creates_file_with_0o600_mode(
     assert md_path.is_file()
     assert (md_path, 0o600) in open_modes
     assert (md_path, 0o600) in chmod_modes
+    assert events.index("chmod") < events.index("fdopen")
     assert "\r\n" not in md_path.read_bytes().decode("utf-8")
 
 
@@ -895,3 +906,53 @@ def test_configure_utf8_stdio_handles_unsupported_reconfigure(
     monkeypatch.setattr("soc_copilot.main.sys.stdout", _BadStream())
     monkeypatch.setattr("soc_copilot.main.sys.stderr", _BadStream())
     _configure_utf8_stdio()  # Must not raise
+
+
+def test_parse_args_extends_repeated_auth_log_and_pcap_flags() -> None:
+    from soc_copilot.main import parse_args
+
+    args = parse_args(
+        ["--auth-log", "a.log", "--auth-log", "b.log", "--pcap", "x.tsv", "--pcap", "y.tsv"]
+    )
+    assert args.auth_log == [Path("a.log"), Path("b.log")]
+    assert args.pcap == [Path("x.tsv"), Path("y.tsv")]
+
+
+def test_zero_window_non_dry_run_skips_db_and_llm(tmp_path: Path) -> None:
+    from soc_copilot.core.config import AppConfig
+
+    db_path = tmp_path / "should_not_exist.db"
+    md_path = tmp_path / "empty_report.md"
+    mock_llm = MagicMock()
+    rec_console = Console(record=True, width=120)
+
+    windows, briefs, _ = run_pipeline(
+        auth_log=SAMPLE_DATA_DIR / "ssh_bruteforce_auth.log",
+        threshold=500,
+        export_md=md_path,
+        config=AppConfig(db_path=db_path),
+        llm_client=mock_llm,
+        out_console=rec_console,
+    )
+
+    assert windows == []
+    assert briefs == []
+    assert not db_path.exists()
+    mock_llm.assess_anomaly.assert_not_called()
+    assert "No anomaly windows" in rec_console.export_text()
+    assert md_path.is_file()
+
+
+def test_cli_main_returns_130_on_keyboard_interrupt(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from soc_copilot.main import main
+
+    def _raise_interrupt(**kwargs: object) -> object:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("soc_copilot.main.run_pipeline", _raise_interrupt)
+    code = main(["--auth-log", str(SAMPLE_DATA_DIR / "ssh_bruteforce_auth.log"), "--dry-run"])
+    captured = capsys.readouterr()
+    assert code == 130
+    assert "Interrupted." in captured.err

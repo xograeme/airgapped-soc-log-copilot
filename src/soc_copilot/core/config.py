@@ -41,6 +41,8 @@ class AppConfig:
             or parsed.params != ""
             or parsed.query != ""
             or parsed.fragment != ""
+            or "?" in self.ollama_host
+            or "#" in self.ollama_host
         ):
             raise ValueError(
                 f"Air-gap violation: OLLAMA_HOST must bind strictly to loopback "

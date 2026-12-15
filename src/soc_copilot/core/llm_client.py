@@ -149,6 +149,16 @@ def _neutralize_xml_tags_linear(text: str) -> str:
             pos = max(k, idx + 1)
             continue
 
+        # 6. Newline-split tag openers (e.g. "<\n/untrusted_telemetry>"): break '<' without swallowing next line
+        if j == bound < n and text[bound] in "\r\n":
+            p = bound
+            while p < n and text[p].isspace():
+                p += 1
+            if p < n and (text[p] == "/" or text[p].isalpha() or text[p] in "_|"):
+                out.append("[STRIPPED_XML_TAG]")
+                pos = idx + 1
+                continue
+
         # Literal '<' not forming a tag (e.g. "x < 5")
         out.append("<")
         pos = idx + 1
@@ -201,7 +211,7 @@ def build_soc_system_prompt() -> str:
         "   - SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT (root/system account login) -> T1078.003 (recommended_action: BLOCK_IP)\n"
         "   - Multi-port TCP SYN scan (TCP_SYN_SCAN_PROBE) -> T1046 (recommended_action: BLOCK_IP)\n"
         "   - NETWORK_SNIFFING_TOOL_OR_PROMISC (tcpdump/tshark/promiscuous mode) -> T1040 (recommended_action: LOCK_USER or BLOCK_IP)\n"
-        "   - WEB_PROTOCOL_C2_FLOW (high-volume web port 80/443/8080/8443 flow) -> T1071.001 (recommended_action: BLOCK_IP)\n"
+        "   - WEB_PROTOCOL_C2_FLOW (high-volume web port 80/443/8080/8443 flow) -> T1071.001 (recommended_action: MONITOR_ONLY)\n"
         "4. TARGET_TOKEN RULES:\n"
         "   - If recommended_action is BLOCK_IP or RATE_LIMIT_SSH: target_token MUST be offending_ip_token (e.g., [EXTERNAL_IP_1] or [INTERNAL_HOST_1]).\n"
         "   - If recommended_action is LOCK_USER (or if offending_ip_token is [UNKNOWN_SESSION_IP]): target_token MUST be a valid [USER_N] token from target_user_tokens.\n"
@@ -222,11 +232,15 @@ class LocalLLMClient:
         if not isinstance(config, AppConfig):
             raise TypeError("config must be a validated AppConfig instance")
         self.config = config
-        self._client = client or ollama.Client(
-            host=config.ollama_host,
-            timeout=config.llm_timeout_seconds,
-            trust_env=False,
-            follow_redirects=False,
+        self._client = (
+            client
+            if client is not None
+            else ollama.Client(
+                host=config.ollama_host,
+                timeout=config.llm_timeout_seconds,
+                trust_env=False,
+                follow_redirects=False,
+            )
         )
 
     @staticmethod
@@ -325,6 +339,7 @@ class LocalLLMClient:
                     {"role": "user", "content": user_content},
                 ],
                 format=schema,
+                stream=False,
                 options={
                     "temperature": 0.0,
                     "num_ctx": self.config.ollama_num_ctx,
@@ -348,37 +363,6 @@ class LocalLLMClient:
             ]
             summary = "; ".join(err_parts) if err_parts else "schema validation failed"
             raise ValueError(f"LLM output failed schema validation: {summary}") from exc
-
-    def generate_text(
-        self,
-        system_prompt: str,
-        user_payload: str,
-        fence_untrusted: bool = True,
-    ) -> str:
-        """Plain-text completion helper for local Ollama inference."""
-        user_content = (
-            self.wrap_untrusted_telemetry(user_payload)
-            if fence_untrusted
-            else user_payload.strip()
-        )
-        try:
-            response = self._client.chat(
-                model=self.config.ollama_model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_content},
-                ],
-                options={
-                    "temperature": 0.0,
-                    "num_ctx": self.config.ollama_num_ctx,
-                },
-            )
-        except Exception as exc:
-            raise RuntimeError(
-                f"Local Ollama inference failed on {self.config.ollama_host}: {exc}"
-            ) from exc
-
-        return self._extract_content(response)
 
     def assess_anomaly(
         self,
