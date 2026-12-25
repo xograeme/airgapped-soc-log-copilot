@@ -50,7 +50,7 @@ SSH_ACCEPTED_RE = re.compile(
 )
 SUDO_NOT_SUDOERS_RE = re.compile(r"sudo:\s+(\S+)\s+:\s+user NOT in sudoers")
 SUDO_INCORRECT_PW_RE = re.compile(
-    r"sudo:\s+(\S+)\s+:\s+\d+\s+incorrect password attempts"
+    r"sudo:\s+(\S+)\s+:\s+\d+\s+incorrect password attempts?"
 )
 SUDO_PAM_FAIL_RE = re.compile(
     r"sudo:\s+pam_unix\(sudo:auth\):\s+authentication failure;.*?\bruser=(\S+)\s+rhost=(\S*)"

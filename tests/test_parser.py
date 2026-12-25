@@ -724,3 +724,18 @@ def test_parse_tsv_preserves_row_with_empty_trailing_ack_column(tmp_path: Path) 
     windows = parse_pcap_or_tsv(tsv_file, LogSanitizer(), threshold=1)
     assert len(windows) == 1
     assert windows[0].event_breakdown == {"TCP_SYN_SCAN_PROBE": 1}
+
+
+def test_parse_auth_log_matches_singular_sudo_incorrect_password_attempt(
+    tmp_path: Path,
+) -> None:
+    log_file = tmp_path / "singular_sudo_attempt.log"
+    log_file.write_text(
+        "Nov 05 04:01:02 gc-srv01 sudo: dev_alex : 1 incorrect password attempt ; "
+        "TTY=pts/0 ; PWD=/home/dev_alex ; USER=root ; COMMAND=/bin/su\n",
+        encoding="utf-8",
+    )
+
+    windows = parse_auth_log(log_file, LogSanitizer(), threshold=1)
+    assert len(windows) == 1
+    assert windows[0].event_breakdown["SUDO_INCORRECT_PASSWORD"] == 1
