@@ -444,6 +444,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Verify SQLite audit_events schema, AU-9 triggers, and SHA-256 hash chain read-only (uses DB_PATH) and exit 0/1.",
     )
+    parser.add_argument(
+        "--db-path",
+        type=Path,
+        help="Path to SQLite audit database (overrides DB_PATH for triage and --verify-audit).",
+    )
     args = parser.parse_args(argv)
     if args.verify_audit:
         if (
@@ -470,6 +475,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         args = parse_args(argv)
         cfg = load_config()
+        if args.db_path is not None:
+            cfg = replace(cfg, db_path=args.db_path)
         if args.verify_audit:
             result = AuditLogger.verify_database(cfg.db_path)
             if result.ok:
@@ -486,7 +493,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             auth_log=args.auth_log,
             pcap=args.pcap,
             threshold=args.threshold,
-            escalate_threshold=args.escalate_threshold,
             dry_run=args.dry_run,
             export_md=args.export_md,
             config=cfg,

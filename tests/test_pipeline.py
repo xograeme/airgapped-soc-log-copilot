@@ -1070,3 +1070,29 @@ def test_pipeline_end_to_end_ipv6_ssh_containment_and_si12_audit(tmp_path: Path)
     assert "2001:db8::42" not in rows[0]["action_taken"]
     assert logger.verify_chain() is True
     assert logger.resolve_token_for_event(rows[0]["id"], "[EXTERNAL_IP_1]") == "2001:db8::42"
+
+
+def test_cli_verify_audit_accepts_db_path_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from soc_copilot.main import main
+
+    env_ignored_db = tmp_path / "env_ignored.db"
+    monkeypatch.setenv("DB_PATH", str(env_ignored_db))
+
+    explicit_db = tmp_path / "explicit_target.db"
+    logger = AuditLogger(explicit_db)
+    logger.log_event(
+        event_type="T1110.001",
+        raw_input='{"marker": "explicit"}',
+        risk_score=7,
+        action_taken="BLOCK_IP",
+        details={"incident_id": "SOC-001"},
+    )
+
+    code = main(["--verify-audit", "--db-path", str(explicit_db)])
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "Verified 1 audit event(s)" in captured.out
+    assert captured.err == ""
+    assert not env_ignored_db.exists()
