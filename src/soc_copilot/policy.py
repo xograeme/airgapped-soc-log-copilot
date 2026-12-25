@@ -6,7 +6,12 @@ from dataclasses import dataclass
 import ipaddress
 import re
 
-from soc_copilot.core.sanitizer import LogSanitizer
+from soc_copilot.core.sanitizer import (
+    EXISTING_USER_TOKEN_RE,
+    SAFE_USERNAME_RE,
+    TOKEN_RE,
+    LogSanitizer,
+)
 from soc_copilot.models import (
     MITRE_CATALOG,
     AllowedAction,
@@ -29,11 +34,9 @@ EVENT_TCP_SYN_SCAN_PROBE = "TCP_SYN_SCAN_PROBE"
 EVENT_WEB_PROTOCOL_C2_FLOW = "WEB_PROTOCOL_C2_FLOW"
 EVENT_TCP_FLOW_PACKET = "TCP_FLOW_PACKET"
 
-SAFE_ACCOUNT_RE = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,31}\Z")
 SAFE_INCIDENT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}\Z")
 SAFE_TARGET_TOKEN_RE = re.compile(
-    r"^(NONE|\[(EXTERNAL_IP|INTERNAL_HOST|USER|HOST|SUSPICIOUS_USER_PAYLOAD|SUSPICIOUS_HOST_PAYLOAD)_\d+\]"
-    r"|\[UNKNOWN_SESSION_IP\]|\[REDACTED_PII\])\Z"
+    rf"^(?:NONE|{TOKEN_RE.pattern}|\[UNKNOWN_SESSION_IP\]|\[REDACTED_PII\])\Z"
 )
 THIS_NETWORK_IPV4 = ipaddress.IPv4Network("0.0.0.0/8")
 
@@ -223,7 +226,7 @@ def _lockable_user_tokens(window: AnomalyWindow, sanitizer: LogSanitizer) -> lis
         if t.startswith("[USER_")
         and (u := sanitizer.resolve_token(t))
         and u.lower() != "root"
-        and SAFE_ACCOUNT_RE.match(u) is not None
+        and SAFE_USERNAME_RE.match(u) is not None
     ]
 
 
@@ -262,7 +265,7 @@ def build_remediation(
         )
 
     if action == "LOCK_USER":
-        if not SAFE_ACCOUNT_RE.match(resolved_target):
+        if not SAFE_USERNAME_RE.match(resolved_target):
             raise ValueError(f"Unsafe username characters detected in {resolved_target!r}")
         if resolved_target.lower() == "root":
             raise ValueError("Refusing to generate account lockout command for root")
@@ -411,7 +414,7 @@ def _rule_matches(window: AnomalyWindow, rule: IndicatorRule) -> bool:
     distinct_users = sum(
         1
         for token in window.target_user_tokens
-        if token.startswith(("[USER_", "[SUSPICIOUS_USER_PAYLOAD_"))
+        if EXISTING_USER_TOKEN_RE.match(token) is not None
     )
     if rule.fallback_kind == "ssh_multi":
         return distinct_users > 1

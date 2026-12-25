@@ -10,7 +10,7 @@ import subprocess
 from typing import Iterable
 import warnings
 
-from soc_copilot.core.sanitizer import IPV4_RE, LogSanitizer, contains_prompt_injection
+from soc_copilot.core.sanitizer import IPV4_RE, SYSLOG_HEADER_HOST_RE, LogSanitizer
 from soc_copilot.models import AnomalyWindow
 from soc_copilot.policy import (
     EVENT_NETWORK_SNIFFING_TOOL_OR_PROMISC,
@@ -31,11 +31,6 @@ MAX_LINE_LENGTH = 300
 MAX_PARSE_LINE_LENGTH = 4096
 MAX_SAMPLE_LINES = 5
 UNKNOWN_SESSION_IP = "[UNKNOWN_SESSION_IP]"
-
-SYSLOG_HOST_RE = re.compile(
-    r"^((?:[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}"
-    r"|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))\s+)(\S+)(\s+)"
-)
 
 _SSHD_PREFIX = r"sshd(?:-session)?\[\d+\]:\s+"
 SSH_FAILED_INVALID_RE = re.compile(
@@ -143,17 +138,13 @@ def parse_auth_log(
             if not full_line:
                 continue
             parse_line = full_line[:MAX_PARSE_LINE_LENGTH]
-            host_match = SYSLOG_HOST_RE.match(parse_line)
+            host_match = SYSLOG_HEADER_HOST_RE.match(parse_line)
             raw_host = host_match.group(2) if host_match else "unknown-host"
 
             # Scan the full untruncated line for prompt-injection phrases before slicing
-            line_has_prompt_injection = contains_prompt_injection(full_line)
+            line_has_prompt_injection = sanitizer.scan_line(full_line)
             line_ips: list[str] = []
             if line_has_prompt_injection:
-                sanitizer.injection_detected = True
-                alert_msg = "Detected prompt-injection phrase in raw log line"
-                if alert_msg not in sanitizer.injection_alerts:
-                    sanitizer.injection_alerts.append(alert_msg)
                 line_ips = [ip_cand for ip_cand in IPV4_RE.findall(full_line) if _is_valid_ipv4(ip_cand)]
                 if line_ips:
                     poisoned_ips.update(line_ips)
@@ -231,30 +222,20 @@ def parse_auth_log(
                     unattributed_injection_hosts.add(sanitizer.sanitize_hostname(raw_host))
                 continue
 
-            prev_alerts_len = len(sanitizer.injection_alerts)
-            target_host = sanitizer.sanitize_hostname(raw_host)
-            user_token = sanitizer.sanitize_username(username) if username else ""
-            ip_token = UNKNOWN_SESSION_IP if src_ip == UNKNOWN_SESSION_IP else sanitizer.sanitize_ip(src_ip)
-            sanitized_full = sanitizer.sanitize_text(parse_line)
-            if host_match is not None and target_host and target_host not in sanitized_full:
-                sanitized_full = SYSLOG_HOST_RE.sub(
-                    lambda hm: f"{hm.group(1)}{target_host}{hm.group(3)}",
-                    sanitized_full,
-                    count=1,
-                )
-            sanitized_line = sanitized_full[:MAX_LINE_LENGTH]
+            result = sanitizer.sanitize_line(
+                parse_line,
+                host=raw_host,
+                username=username,
+                ip=None if src_ip == UNKNOWN_SESSION_IP else src_ip,
+            )
+            target_host = result.host_token
+            user_token = result.user_token
+            ip_token = UNKNOWN_SESSION_IP if src_ip == UNKNOWN_SESSION_IP else result.ip_token
+            sanitized_line = result.text[:MAX_LINE_LENGTH]
 
             # True only when THIS specific line carried an injection/suspicious payload, not merely
             # because an earlier line from the same IP poisoned the bucket.
-            line_itself_had_injection = (
-                user_token.startswith("[SUSPICIOUS_USER_PAYLOAD_")
-                or target_host.startswith("[SUSPICIOUS_HOST_PAYLOAD_")
-                or len(sanitizer.injection_alerts) > prev_alerts_len
-                or line_has_prompt_injection
-                or "[SUSPICIOUS_USER_PAYLOAD_" in sanitized_full
-                or "[SUSPICIOUS_HOST_PAYLOAD_" in sanitized_full
-                or "[REDACTED_INJECTION_PAYLOAD]" in sanitized_full
-            )
+            line_itself_had_injection = result.injection_detected or line_has_prompt_injection
 
             bucket_key: tuple[str, ...] = (
                 (ip_token, target_host, user_token or "[KERNEL]")
@@ -412,13 +393,9 @@ def _parse_tsv_lines(
             continue
 
         # Scan the full untruncated row for prompt-injection phrases before 300-char slicing
-        line_had_injection = contains_prompt_injection(cleaned_line)
+        line_had_injection = sanitizer.scan_line(cleaned_line)
         parts = trimmed.split("\t")
         if line_had_injection:
-            sanitizer.injection_detected = True
-            alert_msg = "Detected prompt-injection phrase in raw log line"
-            if alert_msg not in sanitizer.injection_alerts:
-                sanitizer.injection_alerts.append(alert_msg)
             # Propagate injection flags to matching source IP windows even if the row is skipped
             if len(parts) >= 2 and _is_valid_ipv4(parts[1].strip()):
                 poisoned_ips.add(parts[1].strip())

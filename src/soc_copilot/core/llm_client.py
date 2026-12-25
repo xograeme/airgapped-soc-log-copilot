@@ -4,36 +4,21 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, TypeVar
-import unicodedata
+from typing import Any
 
 import ollama
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 from soc_copilot.core.config import AppConfig
+from soc_copilot.core.sanitizer import strip_invisible_unicode
 from soc_copilot.models import MITRE_CATALOG, AnomalyWindow, LLMIncidentAssessment
 from soc_copilot.policy import format_prompt_mapping_guidance
-
-T = TypeVar("T", bound=BaseModel)
 
 # Upper bound for retry guidance echoed back to the model after a schema violation
 CORRECTION_HINT_MAX_CHARS = 300
 
 # Strip raw Pydantic input_value=... / error URL fragments if a raw ValidationError string is passed
 _PYDANTIC_INPUT_FRAG_RE = re.compile(r"\[type=[^\]]*\]|For further information visit \S+", re.IGNORECASE)
-
-
-def _strip_invisible_unicode(text: str) -> str:
-    """Normalize NFKC and strip Unicode Cf format chars and invisible combining joiners/variation selectors."""
-    normalized = unicodedata.normalize("NFKC", text)
-    return "".join(
-        ch
-        for ch in normalized
-        if unicodedata.category(ch) != "Cf"
-        and ch != "\u034f"
-        and not ("\ufe00" <= ch <= "\ufe0f")
-        and not ("\U000e0100" <= ch <= "\U000e01ef")
-    )
 
 
 def _find_cached(text: str, needle: str, start: int, cached: int) -> int:
@@ -169,7 +154,7 @@ def _neutralize_xml_tags_linear(text: str) -> str:
 
 def _sanitize_untrusted_str(text: str) -> str:
     """Normalize NFKC, strip invisible Unicode format chars, and neutralize XML tags in one string."""
-    return _neutralize_xml_tags_linear(_strip_invisible_unicode(text))
+    return _neutralize_xml_tags_linear(strip_invisible_unicode(text))
 
 
 def _sanitize_json_tree(value: Any) -> Any:
@@ -253,7 +238,7 @@ class LocalLLMClient:
         if isinstance(parsed, (dict, list)):
             cleaned = json.dumps(_sanitize_json_tree(parsed), indent=2, ensure_ascii=True)
         else:
-            cleaned = _neutralize_xml_tags_linear(_strip_invisible_unicode(stripped))
+            cleaned = _neutralize_xml_tags_linear(strip_invisible_unicode(stripped))
         return f"<untrusted_telemetry>\n{cleaned}\n</untrusted_telemetry>"
 
     @staticmethod
@@ -297,7 +282,7 @@ class LocalLLMClient:
         Normalizes NFKC, strips invisible Unicode format characters, scrubs raw Pydantic
         input_value fragments and angle brackets, and caps length to keep the fence unambiguous.
         """
-        cleaned = _strip_invisible_unicode(correction_hint)
+        cleaned = strip_invisible_unicode(correction_hint)
         cleaned = _PYDANTIC_INPUT_FRAG_RE.sub("", cleaned)
         hint = re.sub(r"[<>]", " ", cleaned)[:CORRECTION_HINT_MAX_CHARS].strip()
         return (
@@ -307,72 +292,45 @@ class LocalLLMClient:
             "</correction>"
         )
 
-    def generate_structured(
-        self,
-        system_prompt: str,
-        user_payload: str,
-        response_model: type[T],
-        fence_untrusted: bool = True,
-        correction_hint: str | None = None,
-    ) -> T:
-        """Send prompt to local Ollama with grammar-constrained JSON schema validation."""
-        user_content = (
-            self.wrap_untrusted_telemetry(user_payload)
-            if fence_untrusted
-            else user_payload.strip()
-        )
-        if correction_hint:
-            user_content = self._append_correction_hint(user_content, correction_hint)
-        schema = response_model.model_json_schema()
+    def assess_anomaly(self, window: AnomalyWindow) -> LLMIncidentAssessment:
+        """Triage a sanitized AnomalyWindow with one bounded schema-validation retry."""
+        system_prompt = build_soc_system_prompt()
+        base_content = self.wrap_untrusted_telemetry(window.model_dump_json(indent=2))
+        schema = LLMIncidentAssessment.model_json_schema()
+        user_content = base_content
 
-        try:
-            response = self._client.chat(
-                model=self.config.ollama_model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_content},
-                ],
-                format=schema,
-                stream=False,
-                options={
-                    "temperature": 0.0,
-                    "num_ctx": self.config.ollama_num_ctx,
-                },
-            )
-        except Exception as exc:
-            raise RuntimeError(
-                f"Local Ollama inference failed on {self.config.ollama_host} "
-                f"(model '{self.config.ollama_model}'): {exc}"
-            ) from exc
+        for attempt in range(2):
+            try:
+                response = self._client.chat(
+                    model=self.config.ollama_model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_content},
+                    ],
+                    format=schema,
+                    stream=False,
+                    options={
+                        "temperature": 0.0,
+                        "num_ctx": self.config.ollama_num_ctx,
+                    },
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Local Ollama inference failed ({self.config.ollama_host}): {exc}"
+                ) from exc
 
-        raw_content = self._extract_content(response)
-        bounded_json = self._enforce_schema_max_lengths(raw_content, schema)
+            raw_content = self._extract_content(response)
+            bounded_json = self._enforce_schema_max_lengths(raw_content, schema)
 
-        try:
-            return response_model.model_validate_json(bounded_json)
-        except ValidationError as exc:
-            err_parts = [
-                f"{'.'.join(str(p) for p in err.get('loc', ())) or 'root'}: {err.get('msg', 'invalid value')}"
-                for err in exc.errors(include_url=False, include_input=False)
-            ]
-            summary = "; ".join(err_parts) if err_parts else "schema validation failed"
-            raise ValueError(f"LLM output failed schema validation: {summary}") from exc
-
-    def assess_anomaly(
-        self,
-        window: AnomalyWindow,
-        correction_hint: str | None = None,
-    ) -> LLMIncidentAssessment:
-        """Triage a sanitized AnomalyWindow into a validated LLMIncidentAssessment.
-
-        `correction_hint` is used by the orchestrator for a single bounded retry when the
-        first grammar-constrained response fails schema validation (temperature=0 makes an
-        unmodified retry reproduce the same output).
-        """
-        return self.generate_structured(
-            system_prompt=build_soc_system_prompt(),
-            user_payload=window.model_dump_json(indent=2),
-            response_model=LLMIncidentAssessment,
-            fence_untrusted=True,
-            correction_hint=correction_hint,
-        )
+            try:
+                return LLMIncidentAssessment.model_validate_json(bounded_json)
+            except ValidationError as exc:
+                err_parts = [
+                    f"{'.'.join(str(p) for p in err.get('loc', ())) or 'root'}: "
+                    f"{err.get('msg', 'invalid value')}"
+                    for err in exc.errors(include_url=False, include_input=False)
+                ]
+                summary = "; ".join(err_parts) if err_parts else "schema validation failed"
+                if attempt == 1:
+                    raise ValueError(f"LLM output failed schema validation: {summary}") from exc
+                user_content = self._append_correction_hint(base_content, summary)

@@ -53,33 +53,22 @@ console = Console()
 class TriageClient(Protocol):
     """Minimal inference contract the orchestrator depends on (LocalLLMClient or a test fake)."""
 
-    def assess_anomaly(
-        self,
-        window: AnomalyWindow,
-        correction_hint: str | None = None,
-    ) -> LLMIncidentAssessment: ...
+    def assess_anomaly(self, window: AnomalyWindow) -> LLMIncidentAssessment: ...
 
 
 def assess_window(
     client: TriageClient,
     window: AnomalyWindow,
 ) -> tuple[LLMIncidentAssessment, str | None]:
-    """Triage one window without letting a single bad response abort the batch.
+    """Triage one window, falling back to deterministic assessment on inference failure.
 
-    Returns ``(assessment, degraded_reason)``. A schema violation gets exactly one retry with a
-    correction hint (temperature=0 makes an unmodified retry reproduce the same output), while
-    an inference failure (daemon down, timeout) degrades immediately so a 60s timeout is not
-    paid twice for the same window.
+    Returns ``(assessment, degraded_reason)``. Schema-violation retry now lives inside
+    LocalLLMClient, so any inference or validation failure here degrades cleanly instead of
+    aborting the batch.
     """
     try:
         return client.assess_anomaly(window), None
-    except ValueError as exc:
-        first_error = str(exc)
-        try:
-            return client.assess_anomaly(window, correction_hint=first_error), None
-        except (ValueError, RuntimeError) as retry_exc:
-            return build_degraded_assessment(window, str(retry_exc)), f"schema retry failed: {retry_exc}"
-    except RuntimeError as exc:
+    except (ValueError, RuntimeError) as exc:
         return build_degraded_assessment(window, str(exc)), str(exc)
 
 

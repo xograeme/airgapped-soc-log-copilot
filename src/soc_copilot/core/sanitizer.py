@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import ipaddress
 import re
 import unicodedata
@@ -266,6 +267,25 @@ AUTH_USER_PATTERNS = [
 SIN_CANDIDATE_RE = re.compile(r"(?<![0-9])(\d{3})[- ]?(\d{3})[- ]?(\d{3})(?![0-9])", re.ASCII)
 
 
+def strip_invisible_unicode(text: str) -> str:
+    """Normalize NFKC and strip Unicode Cf/format characters and invisible selectors."""
+    cleaned = FORMAT_CHAR_RE.sub("", unicodedata.normalize("NFKC", text))
+    if not cleaned.isascii():
+        cleaned = "".join(ch for ch in cleaned if unicodedata.category(ch) != "Cf")
+    return cleaned
+
+
+@dataclass(frozen=True, slots=True)
+class SanitizedLine:
+    """Sanitized line text paired with per-line injection status and resolved field tokens."""
+
+    text: str
+    injection_detected: bool
+    host_token: str = ""
+    user_token: str = ""
+    ip_token: str = ""
+
+
 def _normalize_with_span_map(text: str) -> tuple[str, list[int]]:
     """Fold NFKC, strip Cf/Mn/Cc chars (except tab/newline), and map homoglyphs with original index mapping."""
     norm_chars: list[str] = []
@@ -368,6 +388,20 @@ class LogSanitizer:
         }
         self.injection_detected: bool = False
         self.injection_alerts: list[str] = []
+        self._line_injection_flag: bool = False
+
+    def _record_injection(self, alert_msg: str | None = None) -> None:
+        self.injection_detected = True
+        self._line_injection_flag = True
+        if alert_msg is not None and alert_msg not in self.injection_alerts:
+            self.injection_alerts.append(alert_msg)
+
+    def scan_line(self, raw_line: str) -> bool:
+        """Scan a raw line for prompt-injection phrases, recording detection and alert state."""
+        if contains_prompt_injection(self.strip_control_chars(raw_line)):
+            self._record_injection("Detected prompt-injection phrase in raw log line")
+            return True
+        return False
 
     def _assign_token(self, prefix: str, real_value: str) -> str:
         category = _TOKEN_PREFIX_CATEGORY[prefix]
@@ -444,11 +478,9 @@ class LogSanitizer:
             or USERNAME_INJECTION_RE.search(shadow)
             or not SAFE_USERNAME_RE.match(raw_stripped)
         ):
-            self.injection_detected = True
             token = self._assign_token("SUSPICIOUS_USER_PAYLOAD", raw_stripped)
             alert_msg = f"Neutralized suspicious username payload -> {token}"
-            if alert_msg not in self.injection_alerts:
-                self.injection_alerts.append(alert_msg)
+            self._record_injection(alert_msg)
             return token
 
         return self._assign_token("USER", raw_stripped)
@@ -485,11 +517,9 @@ class LogSanitizer:
             or USERNAME_INJECTION_RE.search(shadow)
             or not SAFE_HOSTNAME_RE.match(raw_stripped)
         ):
-            self.injection_detected = True
             token = self._assign_token("SUSPICIOUS_HOST_PAYLOAD", raw_stripped)
             alert_msg = f"Neutralized suspicious hostname payload -> {token}"
-            if alert_msg not in self.injection_alerts:
-                self.injection_alerts.append(alert_msg)
+            self._record_injection(alert_msg)
             return token
 
         return self._assign_token("HOST", raw_stripped)
@@ -506,13 +536,25 @@ class LogSanitizer:
             self._non_posix_dirty = False
         return self._non_posix_re
 
-    def sanitize_text(self, raw_line: str) -> str:
-        """Clean control characters, detect log-injection markers, and tokenize hostnames/usernames/IPs/SINs."""
+    def sanitize_line(
+        self,
+        raw_line: str,
+        *,
+        host: str | None = None,
+        username: str | None = None,
+        ip: str | None = None,
+    ) -> SanitizedLine:
+        """Clean control characters, detect per-line injection, and tokenize hostnames/usernames/IPs/SINs."""
+        self._line_injection_flag = False
         line = self.strip_control_chars(raw_line)
+
+        host_token = self.sanitize_hostname(host) if host else ""
+        user_token = self.sanitize_username(username) if username else ""
+        ip_token = self.sanitize_ip(ip) if ip else ""
 
         # Check for prompt-injection phrases anywhere in the line (shadow-copy normalized)
         if contains_prompt_injection(line):
-            self.injection_detected = True
+            self._record_injection()
 
         # 0. Tokenize syslog header hostname (column 4 / ISO-8601 column 2) if present
         line = SYSLOG_HEADER_HOST_RE.sub(
@@ -571,11 +613,10 @@ class LogSanitizer:
         # 1c. Redact any remaining free-text prompt-injection phrases (shadow-copy normalized)
         redacted_line, redacted = _redact_prompt_injections(line)
         if redacted:
-            self.injection_detected = True
             line = redacted_line
-            alert_msg = "Redacted free-text prompt-injection payload -> [REDACTED_INJECTION_PAYLOAD]"
-            if alert_msg not in self.injection_alerts:
-                self.injection_alerts.append(alert_msg)
+            self._record_injection(
+                "Redacted free-text prompt-injection payload -> [REDACTED_INJECTION_PAYLOAD]"
+            )
 
         # 2. Replace all valid IPv6 addresses first (so IPv4-mapped IPv6 like ::ffff:10.0.0.1 is tokenized whole),
         #    then replace all valid IPv4 addresses
@@ -603,7 +644,17 @@ class LogSanitizer:
             return "[REDACTED_SIN]" if is_valid_luhn_sin(digits) else match.group(0)
 
         line = SIN_CANDIDATE_RE.sub(_replace_sin, line)
-        return line
+        return SanitizedLine(
+            text=line,
+            injection_detected=self._line_injection_flag,
+            host_token=host_token,
+            user_token=user_token,
+            ip_token=ip_token,
+        )
+
+    def sanitize_text(self, raw_line: str) -> str:
+        """Clean control characters, detect log-injection markers, and tokenize hostnames/usernames/IPs/SINs."""
+        return self.sanitize_line(raw_line).text
 
     def resolve_token(self, token: str) -> str | None:
         """Return the original string for a given token, or None if not found."""
