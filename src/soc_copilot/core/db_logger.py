@@ -707,7 +707,7 @@ class AuditLogger:
                 ),
             )
 
-        rows = conn.execute(
+        cursor = conn.execute(
             """
             SELECT id, run_id, timestamp, project, event_type, input_hash,
                    canonical_input_json, risk_score, action_taken, details_json,
@@ -715,17 +715,19 @@ class AuditLogger:
             FROM audit_events
             ORDER BY id ASC
             """
-        ).fetchall()
+        )
 
         expected_prev = "GENESIS"
         seen_hashed = False
-        for row in rows:
+        row_count = 0
+        for row in cursor:
+            row_count += 1
             try:
                 row_id = int(row["id"])
             except (TypeError, ValueError):
                 return AuditVerificationResult(
                     ok=False,
-                    row_count=len(rows),
+                    row_count=row_count,
                     failed_row_id=None,
                     reason="Audit chain verification failed: row has non-numeric or NULL id",
                 )
@@ -742,7 +744,7 @@ class AuditLogger:
             except (ValueError, TypeError) as exc:
                 return AuditVerificationResult(
                     ok=False,
-                    row_count=len(rows),
+                    row_count=row_count,
                     failed_row_id=row_id,
                     reason=(
                         f"Audit chain verification failed at row {row_id}: "
@@ -774,16 +776,16 @@ class AuditLogger:
                             failure_reason = "record_hash mismatch"
                 return AuditVerificationResult(
                     ok=False,
-                    row_count=len(rows),
+                    row_count=row_count,
                     failed_row_id=row_id,
                     reason=f"Audit chain verification failed at row {row_id}: {failure_reason}",
                 )
 
         return AuditVerificationResult(
             ok=True,
-            row_count=len(rows),
+            row_count=row_count,
             reason=(
-                f"Verified {len(rows)} audit event(s); "
+                f"Verified {row_count} audit event(s); "
                 "schema, AU-9 triggers, and SHA-256 chain intact."
             ),
         )
