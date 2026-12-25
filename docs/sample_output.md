@@ -1,5 +1,7 @@
 # Air-Gapped SOC Log & PCAP Copilot — Incident Triage Report
 
+> *Note: Generated from synthetic RFC 5737 (`203.0.113.0/24`, `198.51.100.0/24`) and RFC 1918 (`10.0.0.0/8`) test fixtures in [`sample_data/`](../sample_data/). Contains zero real operational telemetry or PII.*
+
 > **[HANDLING NOTICE: LOCAL-ONLY / PROTECTED B EQUIVALENT]**
 > This exported report includes resolved target indicators and the de-tokenized Pre-Inference Sanitization Vault for local Tier-2 SOC analyst action. Retain strictly on the air-gapped workstation (`ITSP.10.033 SI-12`).
 

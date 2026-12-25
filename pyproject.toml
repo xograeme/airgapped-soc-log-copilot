@@ -10,6 +10,17 @@ readme = "README.md"
 requires-python = ">=3.11,<3.16"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Graeme" }]
+keywords = [
+    "cybersecurity",
+    "soc",
+    "blue-team",
+    "mitre-attack",
+    "ollama",
+    "air-gapped",
+    "pcap",
+    "log-analysis",
+]
 dependencies = [
     "ollama==0.6.3",
     "pydantic==2.14.3",
@@ -32,6 +43,11 @@ dev = [
 
 [project.scripts]
 soc-copilot = "soc_copilot.main:main"
+
+[project.urls]
+Homepage = "https://github.com/xograeme/airgapped-soc-log-copilot"
+Repository = "https://github.com/xograeme/airgapped-soc-log-copilot"
+Issues = "https://github.com/xograeme/airgapped-soc-log-copilot/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
