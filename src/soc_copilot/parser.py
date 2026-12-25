@@ -407,7 +407,14 @@ def _parse_tsv_lines(
     """Stream-parse tshark TSV lines into aggregated flow AnomalyWindows."""
     buckets: dict[tuple[str, str], _AggregationBucket] = {}
     poisoned_ips: set[str] = set()
+    header_seen = False
     header_has_ipv6 = False
+
+    def _first_valid_ip(cell: str) -> str | None:
+        for seg in cell.split(","):
+            if (ip := _canonicalize_ip(seg)) is not None:
+                return ip
+        return None
 
     for raw_line in raw_lines:
         cleaned_line = sanitizer.strip_control_chars(raw_line.rstrip("\r\n"))
@@ -415,43 +422,45 @@ def _parse_tsv_lines(
         if not trimmed.strip():
             continue
         if trimmed.lstrip().startswith("frame.time_epoch"):
-            header_has_ipv6 = "ipv6.src" in cleaned_line
+            header_seen = True
+            header_has_ipv6 = "ipv6.src" in {c.strip() for c in cleaned_line.split("\t")}
             continue
 
         # Split on tabs before slicing display sample text so long IPv6 rows keep trailing columns
         parts = cleaned_line.split("\t")
 
+        use_8col = len(parts) >= 8 and (
+            (header_seen and header_has_ipv6)
+            or (
+                not header_seen
+                and any(_first_valid_ip(p) is not None for p in parts[3:5])
+            )
+        )
+
         # Scan the full untruncated row for prompt-injection phrases before 300-char slicing
         line_had_injection = sanitizer.scan_line(cleaned_line)
         if line_had_injection:
-            # Propagate injection flags to matching source IP windows even if the row is skipped
-            poisoned_ips.update(_extract_valid_ips(cleaned_line))
-            for col in (1, 3):
-                if len(parts) > col:
-                    cand = _canonicalize_ip(parts[col].split(",")[0])
-                    if cand:
-                        poisoned_ips.add(cand)
+            # Propagate injection flags to matching source IP windows without poisoning dst_ip
+            src_cols = (1, 3) if use_8col else (1,)
+            row_src_ips = [
+                ip for col in src_cols if len(parts) > col and (ip := _first_valid_ip(parts[col]))
+            ]
+            if row_src_ips:
+                poisoned_ips.update(row_src_ips)
+            else:
+                poisoned_ips.update(_extract_valid_ips(cleaned_line))
 
-        if len(parts) >= 8 and (
-            header_has_ipv6
-            or any(
-                _canonicalize_ip(p.split(",")[0]) is not None for p in parts[1:5]
-            )
-        ):
+        if use_8col:
             ts_str = parts[0].strip()
-            src_ip = _canonicalize_ip(parts[1].split(",")[0]) or _canonicalize_ip(
-                parts[3].split(",")[0]
-            )
-            dst_ip = _canonicalize_ip(parts[2].split(",")[0]) or _canonicalize_ip(
-                parts[4].split(",")[0]
-            )
+            src_ip = _first_valid_ip(parts[1]) or _first_valid_ip(parts[3])
+            dst_ip = _first_valid_ip(parts[2]) or _first_valid_ip(parts[4])
             dst_port_str = parts[5].strip()
             syn_str = parts[6].strip().lower()
             ack_str = parts[7].strip().lower()
         elif len(parts) >= 6:
             ts_str = parts[0].strip()
-            src_ip = _canonicalize_ip(parts[1])
-            dst_ip = _canonicalize_ip(parts[2])
+            src_ip = _first_valid_ip(parts[1])
+            dst_ip = _first_valid_ip(parts[2])
             dst_port_str = parts[3].strip()
             syn_str = parts[4].strip().lower()
             ack_str = parts[5].strip().lower()
