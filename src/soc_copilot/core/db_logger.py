@@ -32,7 +32,6 @@ _RO_FALLBACK_ERROR_MARKERS: tuple[str, ...] = (
     "read-only",
     "unable to open shared memory",
     "shared memory",
-    "shm",
     "disk i/o error",
 )
 
@@ -707,79 +706,80 @@ class AuditLogger:
                 ),
             )
 
-        cursor = conn.execute(
-            """
-            SELECT id, run_id, timestamp, project, event_type, input_hash,
-                   canonical_input_json, risk_score, action_taken, details_json,
-                   prev_hash, record_hash
-            FROM audit_events
-            ORDER BY id ASC
-            """
-        )
-
         expected_prev = "GENESIS"
         seen_hashed = False
         row_count = 0
-        for row in cursor:
-            row_count += 1
-            try:
-                row_id = int(row["id"])
-            except (TypeError, ValueError):
-                return AuditVerificationResult(
-                    ok=False,
-                    row_count=row_count,
-                    failed_row_id=None,
-                    reason="Audit chain verification failed: row has non-numeric or NULL id",
-                )
-            row_expected_prev = expected_prev
-            row_seen_hashed = seen_hashed
-            try:
-                ok, expected_prev, seen_hashed = cls._verify_row(
-                    row,
-                    expected_prev=row_expected_prev,
-                    allow_legacy_unhashed=allow_legacy_unhashed,
-                    seen_hashed=row_seen_hashed,
-                    require_legacy_input_hash=False,
-                )
-            except (ValueError, TypeError) as exc:
-                return AuditVerificationResult(
-                    ok=False,
-                    row_count=row_count,
-                    failed_row_id=row_id,
-                    reason=(
-                        f"Audit chain verification failed at row {row_id}: "
-                        f"malformed row value ({exc})"
-                    ),
-                )
-            if not ok:
-                record_hash_value = row["record_hash"]
-                stored_hash = "" if record_hash_value is None else str(record_hash_value)
-                canonical = str(row["canonical_input_json"])
-                if not stored_hash:
-                    if not allow_legacy_unhashed:
-                        failure_reason = "record_hash is missing or empty"
-                    elif row_seen_hashed:
-                        failure_reason = "record_hash is missing after hashed rows"
-                    else:
-                        failure_reason = "input_hash mismatch on legacy row"
-                else:
-                    try:
-                        int(row["risk_score"])
-                    except (TypeError, ValueError):
-                        failure_reason = "malformed risk_score"
-                    else:
-                        if str(row["input_hash"]) != cls.compute_sha256(canonical):
-                            failure_reason = "input_hash mismatch"
-                        elif str(row["prev_hash"]) != row_expected_prev:
-                            failure_reason = "prev_hash chain break"
+        with closing(
+            conn.execute(
+                """
+                SELECT id, run_id, timestamp, project, event_type, input_hash,
+                       canonical_input_json, risk_score, action_taken, details_json,
+                       prev_hash, record_hash
+                FROM audit_events
+                ORDER BY id ASC
+                """
+            )
+        ) as cursor:
+            for row in cursor:
+                row_count += 1
+                try:
+                    row_id = int(row["id"])
+                except (TypeError, ValueError):
+                    return AuditVerificationResult(
+                        ok=False,
+                        row_count=row_count,
+                        failed_row_id=None,
+                        reason="Audit chain verification failed: row has non-numeric or NULL id",
+                    )
+                row_expected_prev = expected_prev
+                row_seen_hashed = seen_hashed
+                try:
+                    ok, expected_prev, seen_hashed = cls._verify_row(
+                        row,
+                        expected_prev=row_expected_prev,
+                        allow_legacy_unhashed=allow_legacy_unhashed,
+                        seen_hashed=row_seen_hashed,
+                        require_legacy_input_hash=False,
+                    )
+                except (ValueError, TypeError) as exc:
+                    return AuditVerificationResult(
+                        ok=False,
+                        row_count=row_count,
+                        failed_row_id=row_id,
+                        reason=(
+                            f"Audit chain verification failed at row {row_id}: "
+                            f"malformed row value ({exc})"
+                        ),
+                    )
+                if not ok:
+                    record_hash_value = row["record_hash"]
+                    stored_hash = "" if record_hash_value is None else str(record_hash_value)
+                    canonical = str(row["canonical_input_json"])
+                    if not stored_hash:
+                        if not allow_legacy_unhashed:
+                            failure_reason = "record_hash is missing or empty"
+                        elif row_seen_hashed:
+                            failure_reason = "record_hash is missing after hashed rows"
                         else:
-                            failure_reason = "record_hash mismatch"
-                return AuditVerificationResult(
-                    ok=False,
-                    row_count=row_count,
-                    failed_row_id=row_id,
-                    reason=f"Audit chain verification failed at row {row_id}: {failure_reason}",
-                )
+                            failure_reason = "input_hash mismatch on legacy row"
+                    else:
+                        try:
+                            int(row["risk_score"])
+                        except (TypeError, ValueError):
+                            failure_reason = "malformed risk_score"
+                        else:
+                            if str(row["input_hash"]) != cls.compute_sha256(canonical):
+                                failure_reason = "input_hash mismatch"
+                            elif str(row["prev_hash"]) != row_expected_prev:
+                                failure_reason = "prev_hash chain break"
+                            else:
+                                failure_reason = "record_hash mismatch"
+                    return AuditVerificationResult(
+                        ok=False,
+                        row_count=row_count,
+                        failed_row_id=row_id,
+                        reason=f"Audit chain verification failed at row {row_id}: {failure_reason}",
+                    )
 
         return AuditVerificationResult(
             ok=True,
