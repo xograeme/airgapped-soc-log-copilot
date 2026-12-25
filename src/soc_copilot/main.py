@@ -384,10 +384,12 @@ def run_pipeline(
             )
 
         audit_records.append((win, brief))
-        render_rich_brief(brief, out_console=out_console)
         briefs.append(brief)
 
     logger.record_triage_run(sanitizer.token_to_real, audit_records)
+
+    for brief in briefs:
+        render_rich_brief(brief, out_console=out_console)
 
     if degraded_count:
         out_console.print(
@@ -437,8 +439,24 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Sanitize and print windows without calling Ollama",
     )
     parser.add_argument("--export-md", type=Path, help="Export Markdown triage report to file")
+    parser.add_argument(
+        "--verify-audit",
+        action="store_true",
+        help="Verify SQLite audit_events schema, AU-9 triggers, and SHA-256 hash chain read-only (uses DB_PATH) and exit 0/1.",
+    )
     args = parser.parse_args(argv)
-    if not args.auth_log and not args.pcap:
+    if args.verify_audit:
+        if (
+            args.auth_log
+            or args.pcap
+            or args.dry_run
+            or args.export_md
+            or args.threshold is not None
+            or args.escalate_threshold is not None
+            or args.model is not None
+        ):
+            parser.error("--verify-audit cannot be combined with triage input/export flags.")
+    elif not args.auth_log and not args.pcap:
         parser.error("Provide at least one input via --auth-log or --pcap.")
     if args.threshold is not None and not (1 <= args.threshold <= 10000):
         parser.error("--threshold must be between 1 and 10000.")
@@ -452,6 +470,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         args = parse_args(argv)
         cfg = load_config()
+        if args.verify_audit:
+            result = AuditLogger.verify_database(cfg.db_path)
+            if result.ok:
+                console.print(f"[bold green]{escape(result.reason)}[/bold green]")
+                return 0
+            Console(stderr=True).print(f"[bold red]Error:[/bold red] {escape(result.reason)}")
+            return 1
         if args.model is not None:
             cfg = replace(cfg, ollama_model=args.model)
         if args.escalate_threshold is not None:

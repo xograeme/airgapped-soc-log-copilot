@@ -1,9 +1,9 @@
 # Air-Gapped SOC Log & PCAP Copilot (`airgapped-soc-log-copilot`)
 
-![Python 3.11–3.15](https://img.shields.io/badge/Python-3.11--3.15%20%28CI%3A%203.11--3.13%20%7C%20Local%3A%203.15.0%29-blue)
+![Python 3.11–3.15](https://img.shields.io/badge/Python-3.11--3.15%20%28CI%3A%203.11--3.14%20%7C%20Local%3A%203.15.0%29-blue)
 [![CI](https://github.com/xograeme/airgapped-soc-log-copilot/actions/workflows/ci.yml/badge.svg)](https://github.com/xograeme/airgapped-soc-log-copilot/actions/workflows/ci.yml)
 ![Ollama](https://img.shields.io/badge/LLM-Local%20Ollama%20%28127.0.0.1%29-success)
-![Tests](https://img.shields.io/badge/Pytest-289%20Passing-brightgreen)
+![Tests](https://img.shields.io/badge/Pytest-296%20Passing-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue)
 ![GoC Alignment](https://img.shields.io/badge/Controls-ITSP.10.033%20%7C%20ITSP.80.101-red)
 
@@ -93,7 +93,7 @@ flowchart LR
 
 > **Note for Reviewers:**
 > - **Dependency Pinning & Air-Gapped Installs:** [`requirements.txt`](requirements.txt) strictly pins all top-level dependencies (`ollama==0.6.3`, `pydantic==2.14.3`, `python-dotenv==1.2.4`, `rich==15.0.0`, `pytest==9.2.0`). For strictly air-gapped production deployments, generate a full transitive lockfile with `--hash=sha256:...` (`pip-compile --generate-hashes` / `uv pip compile --generate-hashes`) and install the local package offline with `pip install --no-build-isolation --no-deps -e .` (assuming `setuptools>=77.0.3` is pre-installed in the environment).
-> - **Runtime Verification:** Tested across **Python 3.11–3.15** (`CI: Ubuntu 3.11–3.13 + Windows 3.13 | Local: 3.15.0` via [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+> - **Runtime Verification:** Tested across **Python 3.11–3.15** (`CI: Ubuntu 3.11–3.14 + Windows 3.13 | Local: 3.15.0` via [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 > - **Zero-Daemon Offline Verification:** Steps **2** (`pytest -v`) and **3** (`--dry-run`) run 100% standalone with **no running Ollama daemon and no `tshark` binary required** (using pre-exported `.tsv` flows and mocked unit tests). Step **4** requires a running local Ollama instance on `127.0.0.1:11434`.
 
 ```bash
@@ -111,7 +111,7 @@ pip install -r requirements.txt
 pip install -e .           # Offline/air-gapped: pip install --no-build-isolation --no-deps -e .
 cp .env.example .env
 
-# 2. Run the 289-test automated pytest suite (matches .github/workflows/ci.yml; no Ollama or tshark required)
+# 2. Run the 296-test automated pytest suite (matches .github/workflows/ci.yml; no Ollama or tshark required)
 pytest -v
 
 # 3. Run in Dry-Run mode (inspect sanitized AnomalyWindows & Token Vault without Ollama; supports `soc-copilot` or `python -m soc_copilot`)
@@ -138,6 +138,7 @@ At least one of `--auth-log` or `--pcap` is required. Process environment variab
 | `--model STR` | `OLLAMA_MODEL` (`llama3.1:latest`) | Override local Ollama model tag (non-empty string). |
 | `--dry-run` | `False` | Sanitize and print `AnomalyWindow` JSON + local Token Vault without invoking Ollama or writing to SQLite. |
 | `--export-md PATH` | *(disabled)* | Export Markdown triage brief (or dry-run windows) to `PATH` (`0o600` on POSIX). |
+| `--verify-audit` | `False` | Read-only verification of `DB_PATH` schema, AU-9 triggers, and SHA-256 hash chain (exit `0`/`1`; cannot be combined with triage flags). |
 
 | Environment Variable (`.env.example`) | Default | Allowed Range / Constraints |
 | :--- | :--- | :--- |
@@ -171,7 +172,7 @@ To maintain transparency for Tier-2 SOC engineering reviews, the following archi
    - Rather than running a separate regex substitution per discovered username/hostname ($O(U \times L)$) or recompiling a growing alternation regex on every new password-spray username ($O(U^2)$ compile cost), `LogSanitizer.sanitize_text()` uses a single static pre-compiled identifier span regex (`ENTITY_SPAN_RE = re.compile(r"[a-zA-Z0-9_.-]+")`) paired with an $O(1)$ hash-table lookup in `self._entity_to_token` (with a lazily compiled fallback pattern only for rare non-POSIX usernames). Residual path/command occurrences (`PWD=/home/<user>`) are scrubbed in strictly linear time (~0.1s for 2,000 distinct sprayed usernames).
 3. **Run-Scoped Persistent `token_vault` (`SI-12` vs. `AU-3`) & Application-Layer `AU-9` Integrity (`src/soc_copilot/core/db_logger.py`):**
    - `audit_events` stores strictly tokenized telemetry (`SI-12`), while the companion `token_vault` table persists `(run_id, token, real_value)` locally in `soc_audit.db` (pre-created with `0o600` on POSIX alongside its `-wal`/`-shm` sidecars and `--export-md` reports) so post-incident investigators can resolve historical tokens for a specific run (`AU-3`). Because `token_vault` holds plaintext local values and is append-only, treat `soc_audit.db` as Protected B / local-only and segregate or encrypt it (`SQLCipher` / OS disk encryption + retention policy) in production.
-   - `audit_events` chains every row's full-row SHA-256 `record_hash` to the prior row's `prev_hash` (from `"GENESIS"`) inside `BEGIN IMMEDIATE` transactions and enforces `BEFORE UPDATE`/`BEFORE DELETE` SQLite triggers (`AU-9`); `verify_record_integrity()` fails closed on empty hashes and `verify_chain()` validates the full table in order from `"GENESIS"`. Because a privileged local user with filesystem write access to `soc_audit.db` could still modify the file or drop triggers out-of-band, production federal deployments should forward audit events to an off-box WORM/SIEM collector or sign chain heads with an external/HSM-backed HMAC key.
+   - `audit_events` chains every row's full-row SHA-256 `record_hash` to the prior row's `prev_hash` (from `"GENESIS"`) inside `BEGIN IMMEDIATE` transactions (persisted via `record_triage_run()` before terminal containment briefs are rendered) and enforces `BEFORE UPDATE`/`BEFORE DELETE` SQLite triggers (`AU-9`). Operators can verify an existing database read-only via `soc-copilot --verify-audit` (`AuditLogger.verify_database()`, failing closed on missing DB/tables, spoofed or dropped triggers, malformed rows, or hash-chain breaks), while `verify_record_integrity()` and `verify_chain()` provide programmatic checks. Because a privileged local user with filesystem write access to `soc_audit.db` could still modify the file or drop triggers out-of-band, production federal deployments should forward audit events to an off-box WORM/SIEM collector or sign chain heads with an external/HSM-backed HMAC key.
 4. **Linux Account Lockout Semantics (`sudo usermod -L` vs. SSH Public Keys):**
    - When `recommended_action == "LOCK_USER"`, `policy.build_remediation()` synthesizes `sudo usermod -L <username>`. In Linux PAM/shadow environments, `usermod -L` prefixes `!` to the password hash in `/etc/shadow`, which disables password authentication (`sudo` password prompts and SSH password logins) but **does not** automatically revoke non-password SSH `authorized_keys` logins or terminate active `sshd`/`pts` sessions (`sample_data/sudo_escalation_auth.log` notably begins with `Accepted publickey for dev_alex`). Exported reports and CLI tables therefore attach an explicit analyst caveat (`format_lock_user_caveat()`) to pair `usermod -L` with `sudo chage -E 0 <username>`, revoking `~/.ssh/authorized_keys`, and terminating active sessions (`sudo loginctl terminate-user <username>`).
 5. **Uncorrelated Local `sudo` Sessions (`[UNKNOWN_SESSION_IP]` vs. Loopback Attribution):**

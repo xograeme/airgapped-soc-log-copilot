@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import sqlite3
 from unittest.mock import MagicMock
 
 import pytest
@@ -923,3 +925,100 @@ def test_cli_main_returns_130_on_keyboard_interrupt(
     captured = capsys.readouterr()
     assert code == 130
     assert "Interrupted." in captured.err
+
+
+def test_cli_verify_audit_valid_db_and_missing_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from soc_copilot.main import main
+
+    db_file = tmp_path / "verify.db"
+    logger = AuditLogger(db_file)
+    logger.log_event(
+        event_type="T1110.001",
+        raw_input='{"marker": "valid"}',
+        risk_score=7,
+        action_taken="BLOCK_IP",
+        details={"incident_id": "SOC-001"},
+    )
+    monkeypatch.setenv("DB_PATH", str(db_file))
+    code = main(["--verify-audit"])
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "Verified 1 audit event(s)" in captured.out
+    assert captured.err == ""
+
+    missing_db = tmp_path / "missing_verify.db"
+    monkeypatch.setenv("DB_PATH", str(missing_db))
+    code_missing = main(["--verify-audit"])
+    captured_missing = capsys.readouterr()
+    assert code_missing == 1
+    assert "not found" in captured_missing.err.lower()
+    assert not missing_db.exists()
+
+    markup_db = tmp_path / "missing[red]file[/red].db"
+    monkeypatch.setenv("DB_PATH", str(markup_db))
+    code_markup = main(["--verify-audit"])
+    captured_markup = capsys.readouterr()
+    assert code_markup == 1
+    assert "[red]" in captured_markup.err
+    assert not markup_db.exists()
+
+
+def test_cli_verify_audit_tampered_db_and_conflicting_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from soc_copilot.main import main
+
+    tampered_db = tmp_path / "tampered_verify.db"
+    AuditLogger(tampered_db)
+    with closing(sqlite3.connect(tampered_db)) as conn, conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_update")
+
+    monkeypatch.setenv("DB_PATH", str(tampered_db))
+    code = main(["--verify-audit"])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "prevent_audit_events_update" in captured.err
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--verify-audit", "--auth-log", str(SAMPLE_DATA_DIR / "ssh_bruteforce_auth.log")])
+    assert exc_info.value.code == 2
+
+    for conflicting_argv in (
+        ["--verify-audit", "--threshold", "5"],
+        ["--verify-audit", "--model", "llama3"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            main(conflicting_argv)
+        assert exc.value.code == 2
+
+
+def test_pipeline_does_not_render_containment_commands_when_audit_commit_fails(
+    tmp_path: Path,
+) -> None:
+    logger = AuditLogger(tmp_path / "conflict.db")
+    logger.save_token_mappings({"[EXTERNAL_IP_1]": "198.51.100.99"}, run_id=logger.run_id)
+    mock_llm = MagicMock()
+    mock_llm.assess_anomaly.return_value = LLMIncidentAssessment(
+        attack_summary="Sustained SSH password spraying across multiple accounts followed by compromise.",
+        mitre_attack_id="T1110.003",
+        severity_score=9,
+        confidence="High",
+        recommended_action="BLOCK_IP",
+        target_token="[EXTERNAL_IP_1]",
+    )
+    out_console = Console(record=True, width=120)
+
+    with pytest.raises(ValueError, match="AU-9 conflict"):
+        run_pipeline(
+            auth_log=SAMPLE_DATA_DIR / "ssh_bruteforce_auth.log",
+            llm_client=mock_llm,
+            db_logger=logger,
+            out_console=out_console,
+        )
+
+    rendered = out_console.export_text()
+    assert "sudo ufw" not in rendered
+    assert "Incident Triage Brief" not in rendered
+    assert logger.fetch_recent_events() == []

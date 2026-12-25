@@ -37,9 +37,10 @@ This tool is designed as an air-gapped, human-in-the-loop (HITL) SOC triage copi
   - Tokenizes IPv4/IPv6 addresses, usernames, and syslog hostnames and redacts Luhn-verified Canadian SINs prior to prompt construction.
   - Strips ANSI/CSI/OSC/control/format characters and scans NFKC + combining-mark-stripped + homoglyph-folded shadow copies for prompt/shell injection markers.
   - Sanitizes untrusted JSON values before `ensure_ascii=True` serialization and fences telemetry inside `<untrusted_telemetry>` with linear $O(L)$ tag/comment/CDATA neutralization.
-- **Deterministic Remediation & Audit Integrity (`src/soc_copilot/models.py`, `src/soc_copilot/main.py`, `src/soc_copilot/core/db_logger.py`):**
-  - LLM output is schema-constrained to an 8-technique MITRE ATT&CK allowlist and 4 action enums; Python validates targets and synthesizes advisory-only `ufw`/`usermod` commands without auto-executing them.
-  - `audit_events` stores tokenized telemetry with full-row SHA-256 `record_hash` / `prev_hash` (`GENESIS`) chaining and SQLite `BEFORE UPDATE`/`BEFORE DELETE` triggers. `verify_record_integrity()` fails closed on empty hashes, and `verify_chain()` verifies the full table in order from `"GENESIS"`.
+- **Deterministic Remediation & Audit Integrity (`src/soc_copilot/models.py`, `src/soc_copilot/policy.py`, `src/soc_copilot/main.py`, `src/soc_copilot/core/db_logger.py`):**
+  - LLM output is schema-constrained to an 8-technique MITRE ATT&CK allowlist and 4 action enums (`models.py`); `policy.py` (`build_remediation()`, `build_triage_brief()`) validates targets and synthesizes advisory-only `ufw`/`usermod` commands without auto-executing them.
+  - `AuditLogger.record_triage_run()` atomically persists `token_vault` and SI-12 tokenized `audit_events` rows (full-row SHA-256 `record_hash` / `prev_hash` chaining from `"GENESIS"` + SQLite `BEFORE UPDATE`/`BEFORE DELETE` AU-9 triggers) **before** terminal containment briefs are rendered.
+  - `soc-copilot --verify-audit` (`AuditLogger.verify_database()`) inspects an existing `soc_audit.db` strictly read-only (`mode=ro`, never creating files or running `init_db()`), verifying required tables, AU-9 trigger targets/definitions, and every hash-chain row from `"GENESIS"`; `verify_record_integrity()` and `verify_chain()` also fail closed on empty/missing hashes.
 - **Sensitive Local Artifacts (`soc_audit.db` & `--export-md`):**
   - `token_vault` (inside `soc_audit.db`) and `--export-md` reports hold de-tokenized local values and must be treated as **local-only / Protected B equivalent**.
   - On POSIX systems, `soc_audit.db` (pre-created before schema init), its `-wal`/`-shm` sidecars, and `--export-md` outputs are restricted to `0o600`.

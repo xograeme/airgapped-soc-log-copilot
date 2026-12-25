@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -17,6 +18,22 @@ from pydantic import BaseModel
 
 from soc_copilot.models import AnomalyWindow, TriageBrief
 from soc_copilot.policy import build_remediation
+
+_REQUIRED_TABLES: tuple[str, ...] = ("audit_events", "token_vault")
+_AU9_TRIGGERS: tuple[tuple[str, str, str], ...] = (
+    ("prevent_audit_events_update", "audit_events", "UPDATE"),
+    ("prevent_audit_events_delete", "audit_events", "DELETE"),
+    ("prevent_token_vault_update", "token_vault", "UPDATE"),
+    ("prevent_token_vault_delete", "token_vault", "DELETE"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AuditVerificationResult:
+    ok: bool
+    row_count: int
+    failed_row_id: int | None = None
+    reason: str = ""
 
 
 class AuditLogger:
@@ -152,42 +169,16 @@ class AuditLogger:
                     )
 
                 # Enforce append-only immutability at the SQLite engine level (ITSP.10.033 AU-9)
-                conn.execute(
-                    """
-                    CREATE TRIGGER IF NOT EXISTS prevent_audit_events_update
-                    BEFORE UPDATE ON audit_events
-                    BEGIN
-                        SELECT RAISE(ABORT, 'AU-9 violation: audit_events records are append-only and immutable');
-                    END;
-                    """
-                )
-                conn.execute(
-                    """
-                    CREATE TRIGGER IF NOT EXISTS prevent_audit_events_delete
-                    BEFORE DELETE ON audit_events
-                    BEGIN
-                        SELECT RAISE(ABORT, 'AU-9 violation: audit_events records are append-only and immutable');
-                    END;
-                    """
-                )
-                conn.execute(
-                    """
-                    CREATE TRIGGER IF NOT EXISTS prevent_token_vault_update
-                    BEFORE UPDATE ON token_vault
-                    BEGIN
-                        SELECT RAISE(ABORT, 'AU-9 violation: token_vault records are append-only and immutable');
-                    END;
-                    """
-                )
-                conn.execute(
-                    """
-                    CREATE TRIGGER IF NOT EXISTS prevent_token_vault_delete
-                    BEFORE DELETE ON token_vault
-                    BEGIN
-                        SELECT RAISE(ABORT, 'AU-9 violation: token_vault records are append-only and immutable');
-                    END;
-                    """
-                )
+                for trigger_name, table_name, operation in _AU9_TRIGGERS:
+                    conn.execute(
+                        f"""
+                        CREATE TRIGGER IF NOT EXISTS {trigger_name}
+                        BEFORE {operation} ON {table_name}
+                        BEGIN
+                            SELECT RAISE(ABORT, 'AU-9 violation: {table_name} records are append-only and immutable');
+                        END;
+                        """
+                    )
                 conn.execute("COMMIT")
             except Exception:
                 if conn.in_transaction:
@@ -531,7 +522,8 @@ class AuditLogger:
         seen_hashed: bool = False,
         require_legacy_input_hash: bool = False,
     ) -> tuple[bool, str, bool]:
-        stored_record_hash = str(row["record_hash"])
+        record_hash_value = row["record_hash"]
+        stored_record_hash = "" if record_hash_value is None else str(record_hash_value)
         if not stored_record_hash:
             if not allow_legacy_unhashed or seen_hashed:
                 return False, expected_prev, seen_hashed
@@ -557,13 +549,17 @@ class AuditLogger:
             return False, expected_prev, seen_hashed
         if str(row["prev_hash"]) != expected_prev:
             return False, expected_prev, seen_hashed
+        try:
+            risk_score = int(row["risk_score"])
+        except (TypeError, ValueError):
+            return False, expected_prev, seen_hashed
         expected_record_hash = cls.compute_record_hash(
             run_id=str(row["run_id"]),
             timestamp=str(row["timestamp"]),
             project=str(row["project"]),
             event_type=str(row["event_type"]),
             input_hash=str(row["input_hash"]),
-            risk_score=int(row["risk_score"]),
+            risk_score=risk_score,
             action_taken=str(row["action_taken"]),
             details_json=str(row["details_json"]),
             prev_hash=str(row["prev_hash"]),
@@ -597,18 +593,17 @@ class AuditLogger:
             ).fetchone()
             if row is None:
                 return False
-            stored_record_hash = str(row["record_hash"])
+            record_hash_value = row["record_hash"]
+            stored_record_hash = "" if record_hash_value is None else str(record_hash_value)
             expected_prev = "GENESIS"
             if stored_record_hash:
                 prev_row = conn.execute(
                     "SELECT record_hash FROM audit_events WHERE id < ? ORDER BY id DESC LIMIT 1",
                     (int(row["id"]),),
                 ).fetchone()
-                expected_prev = (
-                    str(prev_row["record_hash"])
-                    if prev_row is not None and str(prev_row["record_hash"])
-                    else "GENESIS"
-                )
+                if prev_row is not None:
+                    prev_hash_val = prev_row["record_hash"]
+                    expected_prev = str(prev_hash_val) if prev_hash_val else "GENESIS"
             ok, _, _ = self._verify_row(
                 row,
                 expected_prev=expected_prev,
@@ -645,3 +640,193 @@ class AuditLogger:
                     return False
 
             return True
+
+    @classmethod
+    def _verify_connection(
+        cls,
+        conn: sqlite3.Connection,
+        *,
+        allow_legacy_unhashed: bool,
+    ) -> AuditVerificationResult:
+        conn.row_factory = sqlite3.Row
+        tables: set[str] = set()
+        triggers: dict[str, tuple[str, str]] = {}
+        for row in conn.execute(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master "
+            "WHERE type IN ('table', 'trigger')"
+        ).fetchall():
+            kind = str(row["type"])
+            name = str(row["name"])
+            if kind == "table":
+                tables.add(name)
+            elif kind == "trigger":
+                triggers[name] = (
+                    str(row["tbl_name"]),
+                    str(row["sql"]) if row["sql"] is not None else "",
+                )
+
+        missing_tables = [name for name in _REQUIRED_TABLES if name not in tables]
+        if missing_tables:
+            return AuditVerificationResult(
+                ok=False,
+                row_count=0,
+                reason=f"Audit database missing required table(s): {', '.join(missing_tables)}",
+            )
+
+        trigger_problems: list[str] = []
+        for trigger_name, table_name, operation in _AU9_TRIGGERS:
+            trigger_info = triggers.get(trigger_name)
+            if trigger_info is None:
+                trigger_problems.append(f"{trigger_name} (missing)")
+                continue
+            trigger_table, trigger_sql = trigger_info
+            normalized_sql = " ".join(trigger_sql.lower().split())
+            if trigger_table != table_name:
+                trigger_problems.append(f"{trigger_name} (wrong table: {trigger_table})")
+            elif (
+                f"before {operation.lower()} on {table_name.lower()}" not in normalized_sql
+                or "raise(abort," not in normalized_sql
+            ):
+                trigger_problems.append(f"{trigger_name} (invalid definition)")
+        if trigger_problems:
+            return AuditVerificationResult(
+                ok=False,
+                row_count=0,
+                reason=(
+                    "Audit database missing or invalid AU-9 trigger(s): "
+                    f"{', '.join(trigger_problems)}"
+                ),
+            )
+
+        rows = conn.execute(
+            """
+            SELECT id, run_id, timestamp, project, event_type, input_hash,
+                   canonical_input_json, risk_score, action_taken, details_json,
+                   prev_hash, record_hash
+            FROM audit_events
+            ORDER BY id ASC
+            """
+        ).fetchall()
+
+        expected_prev = "GENESIS"
+        seen_hashed = False
+        for row in rows:
+            try:
+                row_id = int(row["id"])
+            except (TypeError, ValueError):
+                return AuditVerificationResult(
+                    ok=False,
+                    row_count=len(rows),
+                    failed_row_id=None,
+                    reason="Audit chain verification failed: row has non-numeric or NULL id",
+                )
+            row_expected_prev = expected_prev
+            row_seen_hashed = seen_hashed
+            try:
+                ok, expected_prev, seen_hashed = cls._verify_row(
+                    row,
+                    expected_prev=row_expected_prev,
+                    allow_legacy_unhashed=allow_legacy_unhashed,
+                    seen_hashed=row_seen_hashed,
+                    require_legacy_input_hash=False,
+                )
+            except (ValueError, TypeError) as exc:
+                return AuditVerificationResult(
+                    ok=False,
+                    row_count=len(rows),
+                    failed_row_id=row_id,
+                    reason=(
+                        f"Audit chain verification failed at row {row_id}: "
+                        f"malformed row value ({exc})"
+                    ),
+                )
+            if not ok:
+                record_hash_value = row["record_hash"]
+                stored_hash = "" if record_hash_value is None else str(record_hash_value)
+                canonical = str(row["canonical_input_json"])
+                if not stored_hash:
+                    if not allow_legacy_unhashed:
+                        failure_reason = "record_hash is missing or empty"
+                    elif row_seen_hashed:
+                        failure_reason = "record_hash is missing after hashed rows"
+                    else:
+                        failure_reason = "input_hash mismatch on legacy row"
+                else:
+                    try:
+                        int(row["risk_score"])
+                    except (TypeError, ValueError):
+                        failure_reason = "malformed risk_score"
+                    else:
+                        if str(row["input_hash"]) != cls.compute_sha256(canonical):
+                            failure_reason = "input_hash mismatch"
+                        elif str(row["prev_hash"]) != row_expected_prev:
+                            failure_reason = "prev_hash chain break"
+                        else:
+                            failure_reason = "record_hash mismatch"
+                return AuditVerificationResult(
+                    ok=False,
+                    row_count=len(rows),
+                    failed_row_id=row_id,
+                    reason=f"Audit chain verification failed at row {row_id}: {failure_reason}",
+                )
+
+        return AuditVerificationResult(
+            ok=True,
+            row_count=len(rows),
+            reason=(
+                f"Verified {len(rows)} audit event(s); "
+                "schema, AU-9 triggers, and SHA-256 chain intact."
+            ),
+        )
+
+    @classmethod
+    def verify_database(
+        cls,
+        db_path: str | Path,
+        *,
+        allow_legacy_unhashed: bool = False,
+    ) -> AuditVerificationResult:
+        """Verify an existing audit database read-only without creating or mutating any file."""
+        path = Path(db_path)
+        if not path.is_file():
+            return AuditVerificationResult(
+                ok=False,
+                row_count=0,
+                reason=f"Audit database not found: {path}",
+            )
+        try:
+            base_uri = path.resolve().as_uri()
+            try:
+                with closing(
+                    sqlite3.connect(f"{base_uri}?mode=ro", uri=True, timeout=5.0)
+                ) as conn:
+                    conn.row_factory = sqlite3.Row
+                    return cls._verify_connection(
+                        conn,
+                        allow_legacy_unhashed=allow_legacy_unhashed,
+                    )
+            except sqlite3.OperationalError as ro_exc:
+                wal_path = Path(f"{path}-wal")
+                if wal_path.exists() and wal_path.stat().st_size > 0:
+                    return AuditVerificationResult(
+                        ok=False,
+                        row_count=0,
+                        reason=(
+                            f"Audit database verification error: {ro_exc} "
+                            "(uncheckpointed -wal sidecar present; copy DB and -wal to a "
+                            "writable directory or checkpoint first)"
+                        ),
+                    )
+                retry_uri = f"{base_uri}?mode=ro&immutable=1"
+                with closing(sqlite3.connect(retry_uri, uri=True, timeout=5.0)) as conn:
+                    conn.row_factory = sqlite3.Row
+                    return cls._verify_connection(
+                        conn,
+                        allow_legacy_unhashed=allow_legacy_unhashed,
+                    )
+        except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+            return AuditVerificationResult(
+                ok=False,
+                row_count=0,
+                reason=f"Audit database verification error: {exc}",
+            )

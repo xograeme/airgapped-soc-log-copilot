@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
         include:
           - os: windows-latest
             python-version: "3.13"
@@ -32,14 +32,16 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: "pip"
 
-      - name: Install dependencies
+      - name: Install dependencies and build wheel
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install -e .
+          pip install .
 
       - name: Run unit test suite
-        run: pytest -v
+        run: pytest -v -W always
 
       - name: Smoke-test installed soc-copilot CLI entrypoint
-        run: soc-copilot --auth-log sample_data/ssh_bruteforce_auth.log --pcap sample_data/portscan_tshark.tsv --dry-run
+        run: |
+          soc-copilot --help
+          soc-copilot --auth-log sample_data/ssh_bruteforce_auth.log --pcap sample_data/portscan_tshark.tsv --dry-run

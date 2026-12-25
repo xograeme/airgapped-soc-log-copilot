@@ -562,3 +562,180 @@ def test_record_triage_run_is_atomic_on_au9_conflict_and_fail_fast_validation(
     with closing(sqlite3.connect(db_file2)) as conn:
         assert conn.execute("SELECT COUNT(*) FROM token_vault").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+
+
+def _log_sample_event(logger: AuditLogger, marker: str) -> int:
+    return logger.log_event(
+        event_type="T1110.001",
+        raw_input=f'{{"marker": "{marker}"}}',
+        risk_score=7,
+        action_taken="BLOCK_IP",
+        details={"incident_id": marker},
+    )
+
+
+def test_verify_database_fails_closed_missing_corrupt_and_dropped_trigger(tmp_path: Path) -> None:
+    missing_db = tmp_path / "missing.db"
+    missing = AuditLogger.verify_database(missing_db)
+    assert missing.ok is False
+    assert "not found" in missing.reason.lower()
+    assert not missing_db.exists()
+
+    corrupt_db = tmp_path / "corrupt.db"
+    corrupt_db.write_bytes(b"not a sqlite database")
+    corrupt = AuditLogger.verify_database(corrupt_db)
+    assert corrupt.ok is False
+
+    dropped_db = tmp_path / "dropped.db"
+    logger = AuditLogger(dropped_db)
+    _log_sample_event(logger, "drop")
+    with closing(sqlite3.connect(dropped_db)) as conn, conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_update")
+
+    dropped = AuditLogger.verify_database(dropped_db)
+    assert dropped.ok is False
+    assert "prevent_audit_events_update" in dropped.reason
+    with closing(sqlite3.connect(dropped_db)) as conn:
+        trigger = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = ?",
+            ("prevent_audit_events_update",),
+        ).fetchone()
+        assert trigger is None
+
+    # Decoy trigger with the same name on the wrong table must not satisfy AU-9 checks
+    decoy_db = tmp_path / "decoy.db"
+    AuditLogger(decoy_db)
+    with closing(sqlite3.connect(decoy_db)) as conn, conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_update")
+        conn.execute(
+            """
+            CREATE TRIGGER prevent_audit_events_update
+            BEFORE UPDATE ON token_vault
+            BEGIN
+                SELECT RAISE(ABORT, 'AU-9 violation: decoy');
+            END;
+            """
+        )
+
+    decoy = AuditLogger.verify_database(decoy_db)
+    assert decoy.ok is False
+    assert "prevent_audit_events_update" in decoy.reason
+
+
+def test_verify_database_detects_tampered_and_blanked_row_hashes(tmp_path: Path) -> None:
+    tampered_db = tmp_path / "tampered.db"
+    logger = AuditLogger(tampered_db)
+    _log_sample_event(logger, "row1")
+    _log_sample_event(logger, "row2")
+    with closing(sqlite3.connect(tampered_db)) as conn, conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_update")
+        conn.execute("UPDATE audit_events SET risk_score = 1 WHERE id = 2")
+        conn.execute(
+            """
+            CREATE TRIGGER prevent_audit_events_update
+            BEFORE UPDATE ON audit_events
+            BEGIN
+                SELECT RAISE(ABORT, 'AU-9 violation: audit_events records are append-only and immutable');
+            END;
+            """
+        )
+
+    tampered = AuditLogger.verify_database(tampered_db)
+    assert tampered.ok is False
+    assert tampered.failed_row_id == 2
+    assert "record_hash mismatch" in tampered.reason
+
+    blanked_db = tmp_path / "blanked.db"
+    logger2 = AuditLogger(blanked_db)
+    _log_sample_event(logger2, "row1")
+    _log_sample_event(logger2, "row2")
+    with closing(sqlite3.connect(blanked_db)) as conn, conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_update")
+        conn.execute("UPDATE audit_events SET record_hash = '' WHERE id = 2")
+        conn.execute(
+            """
+            CREATE TRIGGER prevent_audit_events_update
+            BEFORE UPDATE ON audit_events
+            BEGIN
+                SELECT RAISE(ABORT, 'AU-9 violation: audit_events records are append-only and immutable');
+            END;
+            """
+        )
+
+    blanked = AuditLogger.verify_database(blanked_db)
+    assert blanked.ok is False
+    assert blanked.failed_row_id == 2
+    assert "record_hash" in blanked.reason
+
+    malformed_db = tmp_path / "malformed.db"
+    logger3 = AuditLogger(malformed_db)
+    _log_sample_event(logger3, "row1")
+    with closing(sqlite3.connect(malformed_db)) as conn, conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_update")
+        conn.execute("UPDATE audit_events SET risk_score = 'bad' WHERE id = 1")
+        conn.execute(
+            """
+            CREATE TRIGGER prevent_audit_events_update
+            BEFORE UPDATE ON audit_events
+            BEGIN
+                SELECT RAISE(ABORT, 'AU-9 violation: audit_events records are append-only and immutable');
+            END;
+            """
+        )
+
+    malformed = AuditLogger.verify_database(malformed_db)
+    assert malformed.ok is False
+    assert malformed.failed_row_id == 1
+    assert "risk_score" in malformed.reason
+
+
+def test_verify_database_reads_uncheckpointed_wal_rows(tmp_path: Path) -> None:
+    db_file = tmp_path / "wal.db"
+    wal_file = Path(f"{db_file}-wal")
+    logger = AuditLogger(db_file)
+    _log_sample_event(logger, "row1")
+
+    with closing(sqlite3.connect(db_file)) as reader:
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM audit_events").fetchone()
+        _log_sample_event(logger, "row2")
+        assert wal_file.exists()
+        assert wal_file.stat().st_size > 0
+
+        result = AuditLogger.verify_database(db_file)
+        assert result.ok is True
+        assert result.row_count == 2
+
+
+def test_verify_database_readonly_shm_fallback_and_nonempty_wal_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "ro_clean.db"
+    wal_file = Path(f"{db_file}-wal")
+    logger = AuditLogger(db_file)
+    _log_sample_event(logger, "clean")
+    assert not wal_file.exists() or wal_file.stat().st_size == 0
+
+    real_connect = sqlite3.connect
+    attempted_uris: list[str] = []
+
+    def fake_connect(database: str, *args: object, **kwargs: object) -> sqlite3.Connection:
+        attempted_uris.append(database)
+        if "?mode=ro" in database and "immutable=1" not in database:
+            raise sqlite3.OperationalError("unable to open database file")
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr("soc_copilot.core.db_logger.sqlite3.connect", fake_connect)
+
+    result = AuditLogger.verify_database(db_file)
+    assert result.ok is True
+    assert result.row_count == 1
+    assert any(uri.endswith("?mode=ro") for uri in attempted_uris)
+    assert any("?mode=ro&immutable=1" in uri for uri in attempted_uris)
+
+    wal_file.write_bytes(b"uncheckpointed")
+    attempted_uris.clear()
+    blocked = AuditLogger.verify_database(db_file)
+    assert blocked.ok is False
+    assert "uncheckpointed -wal" in blocked.reason
+    assert not any("immutable=1" in uri for uri in attempted_uris)
