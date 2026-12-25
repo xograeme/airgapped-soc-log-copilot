@@ -496,10 +496,33 @@ def _parse_tsv_lines(
         bucket.dst_ports.add(dst_port)
         if line_had_injection:
             bucket.log_injection_detected = True
+        sample_text = (
+            f"{ts_str} {src_token} -> {dst_token} tcp_dstport={dst_port} syn={int(is_syn)} ack={int(is_ack)}"
+        )
+        is_high_signal = line_had_injection or event_type in (
+            EVENT_TCP_SYN_SCAN_PROBE,
+            EVENT_WEB_PROTOCOL_C2_FLOW,
+        )
+        protect_slot = line_had_injection or (
+            is_high_signal and bucket.event_breakdown[event_type] == 1
+        )
         if len(bucket.sample_sanitized_lines) < MAX_SAMPLE_LINES:
-            bucket.sample_sanitized_lines.append(
-                f"{ts_str} {src_token} -> {dst_token} tcp_dstport={dst_port} syn={int(is_syn)} ack={int(is_ack)}"
+            if protect_slot:
+                bucket.injection_sample_slots.add(len(bucket.sample_sanitized_lines))
+            bucket.sample_sanitized_lines.append(sample_text)
+        elif is_high_signal and sample_text not in bucket.sample_sanitized_lines:
+            slot = next(
+                (
+                    i
+                    for i in range(1, MAX_SAMPLE_LINES)
+                    if i not in bucket.injection_sample_slots
+                ),
+                None,
             )
+            if slot is not None:
+                bucket.sample_sanitized_lines[slot] = sample_text
+                if protect_slot:
+                    bucket.injection_sample_slots.add(slot)
 
     windows: list[AnomalyWindow] = []
     for bucket in buckets.values():

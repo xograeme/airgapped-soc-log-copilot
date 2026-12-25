@@ -827,3 +827,28 @@ def test_parse_pcap_tsv_supports_8col_dual_stack_and_tshark_ipv6_fields(
     cmd = mock_run.call_args.args[0]
     assert cmd[cmd.index("ipv6.src") - 1] == "-e"
     assert cmd[cmd.index("ipv6.dst") - 1] == "-e"
+
+
+def test_parse_pcap_tsv_preserves_syn_sample_diversity_after_ack_burst(
+    tmp_path: Path,
+) -> None:
+    header = (
+        "frame.time_epoch\tip.src\tip.dst\ttcp.dstport\t"
+        "tcp.flags.syn\ttcp.flags.ack\n"
+    )
+    ack_rows = "".join(
+        f"1730777000.{i}\t203.0.113.5\t10.0.0.10\t443\t0\t1\n" for i in range(1, 16)
+    )
+    syn_rows = "".join(
+        f"1730777100.{i}\t203.0.113.5\t10.0.0.10\t{20 + i}\t1\t0\n"
+        for i in range(1, 6)
+    )
+    tsv_file = tmp_path / "ack_burst_then_syn.tsv"
+    tsv_file.write_text(header + ack_rows + syn_rows, encoding="utf-8")
+
+    windows = parse_pcap_or_tsv(tsv_file, LogSanitizer(), threshold=20)
+    assert len(windows) == 1
+    samples = windows[0].sample_sanitized_lines
+    assert len(samples) == 5
+    assert any("tcp_dstport=443 syn=0 ack=1" in line for line in samples)
+    assert any("syn=1 ack=0" in line for line in samples)
