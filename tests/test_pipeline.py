@@ -1096,3 +1096,50 @@ def test_cli_verify_audit_accepts_db_path_override(
     assert "Verified 1 audit event(s)" in captured.out
     assert captured.err == ""
     assert not env_ignored_db.exists()
+
+
+def test_markdown_report_includes_audit_run_and_row_ids_and_handles_empty_vault(
+    tmp_path: Path,
+) -> None:
+    from soc_copilot.main import format_markdown_report
+
+    mock_llm = MagicMock()
+    mock_llm.assess_anomaly.return_value = LLMIncidentAssessment(
+        attack_summary="Sustained SSH password spraying across multiple accounts followed by compromise.",
+        mitre_attack_id="T1110.003",
+        severity_score=9,
+        confidence="High",
+        recommended_action="BLOCK_IP",
+        target_token="[EXTERNAL_IP_1]",
+    )
+    logger = AuditLogger(tmp_path / "audit.db")
+    md_path = tmp_path / "report.md"
+
+    run_pipeline(
+        auth_log=SAMPLE_DATA_DIR / "ssh_bruteforce_auth.log",
+        export_md=md_path,
+        llm_client=mock_llm,
+        db_logger=logger,
+        out_console=QUIET_CONSOLE,
+    )
+
+    report = md_path.read_text(encoding="utf-8")
+    rows = logger.fetch_recent_events()
+    assert len(rows) == 1
+    assert f"- **Audit Run ID:** `{logger.run_id}`" in report
+    assert f"| **Audit Row ID** | `{rows[0]['id']}` |" in report
+
+    dry_path = tmp_path / "dry.md"
+    run_pipeline(
+        auth_log=SAMPLE_DATA_DIR / "ssh_bruteforce_auth.log",
+        dry_run=True,
+        export_md=dry_path,
+        out_console=QUIET_CONSOLE,
+    )
+    dry_report = dry_path.read_text(encoding="utf-8")
+    assert "Audit Run ID" not in dry_report
+    assert "Audit Row ID" not in dry_report
+
+    empty_md = format_markdown_report([], [], LogSanitizer())
+    assert "_No sensitive tokens recorded in this run._" in empty_md
+    assert "| Token Sent to Local LLM |" not in empty_md

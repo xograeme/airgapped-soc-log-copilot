@@ -121,6 +121,8 @@ def format_markdown_report(
     sanitizer: LogSanitizer,
     model_name: str = "llama3.1:latest",
     ollama_host: str = "http://127.0.0.1:11434",
+    audit_run_id: str | None = None,
+    audit_row_ids: Sequence[int] | None = None,
 ) -> str:
     """Format TriageBriefs (or dry-run AnomalyWindows) and the token vault into Markdown."""
     ts_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -134,11 +136,17 @@ def format_markdown_report(
         "",
         f"- **Generated:** `{ts_utc}`",
         "- **Classification / Handling:** `LOCAL-ONLY / PROTECTED B EQUIVALENT`",
-        f"- **Inference Endpoint:** `{safe_host}` (Loopback Air-Gap Enforced)",
-        f"- **Local Model:** `{safe_model}` (`temperature=0.0`, Grammar-Constrained JSON Schema)",
-        "- **Compliance Alignment:** CCCS `ITSP.80.101`, `ITSP.10.033 / ITSG-33` (`AU-2`, `AU-3`, `AU-6`, `AU-9`, `SI-4`, `SI-12`), TBS *Guide on Generative AI* (FASTER)",
-        "",
     ]
+    if audit_run_id:
+        lines.append(f"- **Audit Run ID:** `{_escape_md_cell(audit_run_id)}`")
+    lines.extend(
+        [
+            f"- **Inference Endpoint:** `{safe_host}` (Loopback Air-Gap Enforced)",
+            f"- **Local Model:** `{safe_model}` (`temperature=0.0`, Grammar-Constrained JSON Schema)",
+            "- **Compliance Alignment:** CCCS `ITSP.80.101`, `ITSP.10.033 / ITSG-33` (`AU-2`, `AU-3`, `AU-6`, `AU-9`, `SI-4`, `SI-12`), TBS *Guide on Generative AI* (FASTER)",
+            "",
+        ]
+    )
 
     if not briefs and windows:
         lines.append("## Dry-Run Sanitized Anomaly Windows (No LLM Inference Invoked)")
@@ -156,7 +164,7 @@ def format_markdown_report(
                 ]
             )
 
-    for brief in briefs:
+    for idx, brief in enumerate(briefs, start=1):
         safe_incident_id = _escape_md_cell(brief.incident_id)
         safe_mitre_id = _escape_md_cell(brief.mitre_attack_id)
         safe_mitre_name = _escape_md_cell(brief.mitre_name)
@@ -192,11 +200,15 @@ def format_markdown_report(
                     "",
                 ]
             )
-        lines.extend(
+        table_lines = [
+            "| Field | Value |",
+            "| :--- | :--- |",
+            f"| **Incident ID** | `{safe_incident_id}` |",
+        ]
+        if audit_row_ids is not None and idx - 1 < len(audit_row_ids):
+            table_lines.append(f"| **Audit Row ID** | `{audit_row_ids[idx - 1]}` |")
+        table_lines.extend(
             [
-                "| Field | Value |",
-                "| :--- | :--- |",
-                f"| **Incident ID** | `{safe_incident_id}` |",
                 f"| **MITRE ATT&CK ID** | [`{safe_mitre_id}`]({brief.mitre_url}) — {safe_mitre_name} |",
                 f"| **Tactic** | {safe_mitre_tactic} |",
                 f"| **Severity Score** | **{brief.severity_score}/10** (Confidence: {safe_confidence}) |",
@@ -215,6 +227,7 @@ def format_markdown_report(
                 "",
             ]
         )
+        lines.extend(table_lines)
         if brief.recommended_action == "LOCK_USER":
             lines.extend(
                 [
@@ -227,14 +240,21 @@ def format_markdown_report(
         [
             "## Pre-Inference Sanitization Vault (Run-Scoped Local Token Mapping — Persisted in SQLite token_vault)",
             "",
-            "| Token Sent to Local LLM | Original Value (Retained Locally Only) |",
-            "| :--- | :--- |",
         ]
     )
-    for token, real_val in sanitizer.token_to_real.items():
-        safe_tok = _escape_md_cell(token)
-        safe_val = _escape_md_cell(real_val)
-        lines.append(f"| `{safe_tok}` | `{safe_val}` |")
+    if sanitizer.token_to_real:
+        lines.extend(
+            [
+                "| Token Sent to Local LLM | Original Value (Retained Locally Only) |",
+                "| :--- | :--- |",
+            ]
+        )
+        for token, real_val in sanitizer.token_to_real.items():
+            safe_tok = _escape_md_cell(token)
+            safe_val = _escape_md_cell(real_val)
+            lines.append(f"| `{safe_tok}` | `{safe_val}` |")
+    else:
+        lines.append("_No sensitive tokens recorded in this run._")
 
     lines.append("")
     return "\n".join(lines)
@@ -386,7 +406,7 @@ def run_pipeline(
         audit_records.append((win, brief))
         briefs.append(brief)
 
-    logger.record_triage_run(sanitizer.token_to_real, audit_records)
+    audit_row_ids = logger.record_triage_run(sanitizer.token_to_real, audit_records)
 
     for brief in briefs:
         render_rich_brief(brief, out_console=out_console)
@@ -401,7 +421,13 @@ def run_pipeline(
         _write_private_markdown(
             Path(export_md),
             format_markdown_report(
-                windows, briefs, sanitizer, model_name=cfg.ollama_model, ollama_host=cfg.ollama_host
+                windows,
+                briefs,
+                sanitizer,
+                model_name=cfg.ollama_model,
+                ollama_host=cfg.ollama_host,
+                audit_run_id=logger.run_id,
+                audit_row_ids=audit_row_ids,
             ),
         )
 
