@@ -10,7 +10,12 @@ import subprocess
 from typing import Iterable
 import warnings
 
-from soc_copilot.core.sanitizer import IPV4_RE, SYSLOG_HEADER_HOST_RE, LogSanitizer
+from soc_copilot.core.sanitizer import (
+    IPV4_RE,
+    IPV6_CANDIDATE_RE,
+    SYSLOG_HEADER_HOST_RE,
+    LogSanitizer,
+)
 from soc_copilot.models import AnomalyWindow
 from soc_copilot.policy import (
     EVENT_NETWORK_SNIFFING_TOOL_OR_PROMISC,
@@ -35,18 +40,18 @@ UNKNOWN_SESSION_IP = "[UNKNOWN_SESSION_IP]"
 _SSHD_PREFIX = r"sshd(?:-session)?\[\d+\]:\s+"
 SSH_FAILED_INVALID_RE = re.compile(
     _SSHD_PREFIX
-    + r"Failed (?:password|publickey) for invalid user\s+(\S+)\s+from\s+(\d{1,3}(?:\.\d{1,3}){3})"
+    + r"Failed (?:password|publickey) for invalid user\s+(\S+)\s+from\s+(\S+)"
 )
 SSH_FAILED_VALID_RE = re.compile(
     _SSHD_PREFIX
-    + r"Failed (?:password|publickey) for\s+(?!invalid user\s)(\S+)\s+from\s+(\d{1,3}(?:\.\d{1,3}){3})"
+    + r"Failed (?:password|publickey) for\s+(?!invalid user\s)(\S+)\s+from\s+(\S+)"
 )
 SSH_INVALID_USER_STANDALONE_RE = re.compile(
-    _SSHD_PREFIX + r"Invalid user\s+(\S+)\s+from\s+(\d{1,3}(?:\.\d{1,3}){3})"
+    _SSHD_PREFIX + r"Invalid user\s+(\S+)\s+from\s+(\S+)"
 )
 SSH_ACCEPTED_RE = re.compile(
     _SSHD_PREFIX
-    + r"Accepted (?:password|publickey|keyboard-interactive(?:/pam)?) for\s+(\S+)\s+from\s+(\d{1,3}(?:\.\d{1,3}){3})"
+    + r"Accepted (?:password|publickey|keyboard-interactive(?:/pam)?) for\s+(\S+)\s+from\s+(\S+)"
 )
 SUDO_NOT_SUDOERS_RE = re.compile(r"sudo:\s+(\S+)\s+:\s+user NOT in sudoers")
 SUDO_INCORRECT_PW_RE = re.compile(
@@ -101,12 +106,25 @@ class _AggregationBucket:
     injection_sample_slots: set[int] = field(default_factory=set)
     next_evict_slot: int = 1
 
-def _is_valid_ipv4(ip_str: str) -> bool:
+def _canonicalize_ip(ip_str: str) -> str | None:
+    """Return the canonical compressed IPv4/IPv6 string, or None if invalid."""
     try:
-        ipaddress.IPv4Address(ip_str)
-        return True
-    except ipaddress.AddressValueError:
-        return False
+        return str(ipaddress.ip_address(ip_str.strip()))
+    except ValueError:
+        return None
+
+
+def _extract_valid_ips(text: str) -> list[str]:
+    """Return canonical valid IPv4/IPv6 addresses found in text."""
+    ips: list[str] = []
+    for cand in IPV4_RE.findall(text):
+        if (ip := _canonicalize_ip(cand)) is not None:
+            ips.append(ip)
+    for cand in IPV6_CANDIDATE_RE.findall(text):
+        stripped = cand[:-1] if cand.endswith(":") and not cand.endswith("::") else cand
+        if (ip := _canonicalize_ip(stripped)) is not None:
+            ips.append(ip)
+    return ips
 
 
 def parse_auth_log(
@@ -145,7 +163,7 @@ def parse_auth_log(
             line_has_prompt_injection = sanitizer.scan_line(full_line)
             line_ips: list[str] = []
             if line_has_prompt_injection:
-                line_ips = [ip_cand for ip_cand in IPV4_RE.findall(full_line) if _is_valid_ipv4(ip_cand)]
+                line_ips = _extract_valid_ips(full_line)
                 if line_ips:
                     poisoned_ips.update(line_ips)
 
@@ -157,21 +175,21 @@ def parse_auth_log(
 
             if m := SSH_FAILED_INVALID_RE.search(parse_line):
                 event_type = EVENT_SSH_FAILED_INVALID_USER
-                username, src_ip = m.group(1), m.group(2)
+                username, src_ip = m.group(1), _canonicalize_ip(m.group(2))
             elif m := SSH_FAILED_VALID_RE.search(parse_line):
                 event_type = EVENT_SSH_FAILED_PASSWORD
-                username, src_ip = m.group(1), m.group(2)
+                username, src_ip = m.group(1), _canonicalize_ip(m.group(2))
             elif m := SSH_INVALID_USER_STANDALONE_RE.search(parse_line):
                 event_type = EVENT_SSH_INVALID_USER
-                username, src_ip = m.group(1), m.group(2)
+                username, src_ip = m.group(1), _canonicalize_ip(m.group(2))
             elif m := SSH_ACCEPTED_RE.search(parse_line):
-                username, src_ip = m.group(1), m.group(2)
+                username, src_ip = m.group(1), _canonicalize_ip(m.group(2))
                 event_type = (
                     EVENT_SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT
                     if username.lower() in LOCAL_SYSTEM_ACCOUNTS
                     else EVENT_SSH_ACCEPTED_LOGIN
                 )
-                if _is_valid_ipv4(src_ip):
+                if src_ip:
                     user_session_ip[(raw_host, username)] = src_ip
                     host_last_session_ip[raw_host] = src_ip
             elif m := SUDO_NOT_SUDOERS_RE.search(parse_line):
@@ -187,8 +205,8 @@ def parse_auth_log(
             elif m := SUDO_PAM_FAIL_RE.search(parse_line):
                 event_type = EVENT_SUDO_PAM_AUTH_FAILURE
                 username = m.group(1)
-                rhost = m.group(2).strip()
-                if _is_valid_ipv4(rhost):
+                rhost = _canonicalize_ip(m.group(2))
+                if rhost:
                     src_ip = rhost
                     user_session_ip[(raw_host, username)] = rhost
                     host_last_session_ip[raw_host] = rhost
@@ -217,7 +235,7 @@ def parse_auth_log(
                 if line_has_prompt_injection and not line_ips:
                     unattributed_injection_hosts.add(sanitizer.sanitize_hostname(raw_host))
                 continue
-            if src_ip != UNKNOWN_SESSION_IP and not _is_valid_ipv4(src_ip):
+            if src_ip != UNKNOWN_SESSION_IP and _canonicalize_ip(src_ip) is None:
                 if line_has_prompt_injection and not line_ips:
                     unattributed_injection_hosts.add(sanitizer.sanitize_hostname(raw_host))
                 continue
@@ -360,6 +378,10 @@ def extract_pcap_to_tsv(
             "-e",
             "ip.dst",
             "-e",
+            "ipv6.src",
+            "-e",
+            "ipv6.dst",
+            "-e",
             "tcp.dstport",
             "-e",
             "tcp.flags.syn",
@@ -385,41 +407,61 @@ def _parse_tsv_lines(
     """Stream-parse tshark TSV lines into aggregated flow AnomalyWindows."""
     buckets: dict[tuple[str, str], _AggregationBucket] = {}
     poisoned_ips: set[str] = set()
+    header_has_ipv6 = False
 
     for raw_line in raw_lines:
         cleaned_line = sanitizer.strip_control_chars(raw_line.rstrip("\r\n"))
         trimmed = cleaned_line[:MAX_LINE_LENGTH]
-        if not trimmed.strip() or trimmed.lstrip().startswith("frame.time_epoch"):
+        if not trimmed.strip():
             continue
+        if trimmed.lstrip().startswith("frame.time_epoch"):
+            header_has_ipv6 = "ipv6.src" in cleaned_line
+            continue
+
+        # Split on tabs before slicing display sample text so long IPv6 rows keep trailing columns
+        parts = cleaned_line.split("\t")
 
         # Scan the full untruncated row for prompt-injection phrases before 300-char slicing
         line_had_injection = sanitizer.scan_line(cleaned_line)
-        parts = trimmed.split("\t")
         if line_had_injection:
             # Propagate injection flags to matching source IP windows even if the row is skipped
-            if len(parts) >= 2 and _is_valid_ipv4(parts[1].strip()):
-                poisoned_ips.add(parts[1].strip())
-            else:
-                poisoned_ips.update(
-                    ip_cand for ip_cand in IPV4_RE.findall(cleaned_line) if _is_valid_ipv4(ip_cand)
-                )
+            poisoned_ips.update(_extract_valid_ips(cleaned_line))
+            for col in (1, 3):
+                if len(parts) > col:
+                    cand = _canonicalize_ip(parts[col].split(",")[0])
+                    if cand:
+                        poisoned_ips.add(cand)
 
-        if len(parts) < 6:
+        if len(parts) >= 8 and (
+            header_has_ipv6
+            or any(
+                _canonicalize_ip(p.split(",")[0]) is not None for p in parts[1:5]
+            )
+        ):
+            ts_str = parts[0].strip()
+            src_ip = _canonicalize_ip(parts[1].split(",")[0]) or _canonicalize_ip(
+                parts[3].split(",")[0]
+            )
+            dst_ip = _canonicalize_ip(parts[2].split(",")[0]) or _canonicalize_ip(
+                parts[4].split(",")[0]
+            )
+            dst_port_str = parts[5].strip()
+            syn_str = parts[6].strip().lower()
+            ack_str = parts[7].strip().lower()
+        elif len(parts) >= 6:
+            ts_str = parts[0].strip()
+            src_ip = _canonicalize_ip(parts[1])
+            dst_ip = _canonicalize_ip(parts[2])
+            dst_port_str = parts[3].strip()
+            syn_str = parts[4].strip().lower()
+            ack_str = parts[5].strip().lower()
+        else:
             continue
-
-        ts_str, src_ip, dst_ip, dst_port_str, syn_str, ack_str = (
-            parts[0].strip(),
-            parts[1].strip(),
-            parts[2].strip(),
-            parts[3].strip(),
-            parts[4].strip().lower(),
-            parts[5].strip().lower(),
-        )
 
         # The timestamp is echoed into LLM-bound sample lines, so it must be a plain numeric epoch
         if not EPOCH_RE.match(ts_str):
             continue
-        if not (_is_valid_ipv4(src_ip) and _is_valid_ipv4(dst_ip)):
+        if not src_ip or not dst_ip:
             continue
         try:
             dst_port = int(dst_port_str)
