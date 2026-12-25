@@ -10,7 +10,25 @@ import sqlite3
 import pytest
 
 from soc_copilot.core.db_logger import AuditLogger
-from soc_copilot.models import TriageBrief
+from soc_copilot.models import AnomalyWindow, TriageBrief
+
+_SI12_DETAIL_KEYS = {
+    "incident_id",
+    "run_id",
+    "source_type",
+    "offending_ip_token",
+    "target_host_token",
+    "target_user_tokens",
+    "target_token",
+    "recommended_action",
+    "tokenized_remediation_command",
+    "mitre_attack_id",
+    "mitre_name",
+    "confidence",
+    "event_count",
+    "log_injection_alert",
+    "degraded_inference",
+}
 
 
 def test_audit_logger_creates_table_and_logs_event(tmp_path: Path) -> None:
@@ -454,3 +472,93 @@ def test_db_and_wal_companion_files_are_chmodded_0o600(
     assert (db_file, 0o600) in chmod_calls
     assert (wal_file, 0o600) in chmod_calls
     assert (shm_file, 0o600) in chmod_calls
+
+
+def _triage_fixture(
+    *, resolved_target: str = "203.0.113.45", summary: str | None = None
+) -> tuple[AnomalyWindow, TriageBrief]:
+    window = AnomalyWindow(
+        source_type="auth_log",
+        offending_ip_token="[EXTERNAL_IP_1]",
+        target_host_token="[HOST_1]",
+        target_user_tokens=["[USER_1]", "[USER_2]"],
+        event_count=18,
+        event_breakdown={"SSH_FAILED_INVALID_USER": 18},
+        sample_sanitized_lines=["Nov 05 03:14:10 [HOST_1] sshd[1]: Failed password for [USER_1]"],
+    )
+    brief = TriageBrief(
+        incident_id="INC-001",
+        attack_summary=summary
+        or "Unique SI-12 narrative: sustained password spraying across [USER_1] and [USER_2].",
+        mitre_attack_id="T1110.003",
+        mitre_name="Brute Force: Password Spraying",
+        mitre_tactic="Credential Access",
+        mitre_url="https://attack.mitre.org/techniques/T1110/003/",
+        severity_score=8,
+        confidence="High",
+        recommended_action="BLOCK_IP",
+        target_token="[EXTERNAL_IP_1]",
+        resolved_target=resolved_target,
+        event_count=18,
+        log_injection_alert=False,
+        degraded_inference=False,
+        ufw_remediation_command=(
+            f"sudo ufw insert 1 deny from {resolved_target} to any comment 'INC-001'"
+        ),
+    )
+    return window, brief
+
+
+def test_record_triage_run_enforces_si12_vault_first_and_valid_chain(tmp_path: Path) -> None:
+    db_file = tmp_path / "soc_audit.db"
+    logger = AuditLogger(db_file)
+    unique_summary = (
+        "Unique SI-12 narrative: sustained password spraying across [USER_1] and [USER_2] "
+        "from [EXTERNAL_IP_1]."
+    )
+    window, brief = _triage_fixture(summary=unique_summary)
+
+    row_ids = logger.record_triage_run({"[EXTERNAL_IP_1]": "203.0.113.45"}, [(window, brief)])
+
+    assert len(row_ids) == 1
+    assert logger.verify_chain() is True
+    assert logger.resolve_token_for_event(row_ids[0], "[EXTERNAL_IP_1]") == "203.0.113.45"
+    row = logger.fetch_recent_events(limit=1)[0]
+    details = json.loads(row["details_json"])
+    assert set(details.keys()) == _SI12_DETAIL_KEYS
+    assert "203.0.113.45" not in row["details_json"]
+    assert "203.0.113.45" not in row["action_taken"]
+    assert unique_summary not in row["details_json"]
+    assert unique_summary not in row["action_taken"]
+
+
+def test_record_triage_run_is_atomic_on_au9_conflict_and_fail_fast_validation(
+    tmp_path: Path,
+) -> None:
+    # (a) Conflicting token_vault mapping under an existing run_id must abort before any write
+    db_file = tmp_path / "conflict.db"
+    logger = AuditLogger(db_file)
+    logger.save_token_mappings({"[EXTERNAL_IP_1]": "203.0.113.45"}, run_id="run-conflict")
+    window, brief = _triage_fixture()
+
+    with pytest.raises(ValueError, match="AU-9 conflict"):
+        logger.record_triage_run(
+            {"[EXTERNAL_IP_1]": "198.51.100.77"},
+            [(window, brief)],
+            run_id="run-conflict",
+        )
+    assert logger.fetch_recent_events() == []
+
+    # (b) Invalid record #2 must fail before token_vault or audit_events writes
+    db_file2 = tmp_path / "invalid.db"
+    logger2 = AuditLogger(db_file2)
+    _, bad_brief = _triage_fixture(resolved_target="127.0.0.1")
+
+    with pytest.raises(ValueError, match="Refusing to block reserved/loopback"):
+        logger2.record_triage_run(
+            {"[EXTERNAL_IP_1]": "203.0.113.45"},
+            [(window, brief), (window, bad_brief)],
+        )
+    with closing(sqlite3.connect(db_file2)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM token_vault").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0

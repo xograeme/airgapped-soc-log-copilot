@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -82,6 +83,25 @@ def test_pipeline_scenario_1_ssh_bruteforce_and_injection_alert(tmp_path: Path) 
     assert "[EXTERNAL_IP_1]" in audit_rows[0]["details_json"]
     assert "[EXTERNAL_IP_1]" in audit_rows[0]["action_taken"]
     assert logger.resolve_audit_token("[EXTERNAL_IP_1]") == "203.0.113.45"
+    assert logger.verify_chain() is True
+    assert logger.resolve_token_for_event(audit_rows[0]["id"], "[EXTERNAL_IP_1]") == "203.0.113.45"
+    assert set(json.loads(audit_rows[0]["details_json"]).keys()) == {
+        "incident_id",
+        "run_id",
+        "source_type",
+        "offending_ip_token",
+        "target_host_token",
+        "target_user_tokens",
+        "target_token",
+        "recommended_action",
+        "tokenized_remediation_command",
+        "mitre_attack_id",
+        "mitre_name",
+        "confidence",
+        "event_count",
+        "log_injection_alert",
+        "degraded_inference",
+    }
 
 
 def test_pipeline_scenario_2_sudo_escalation_lock_user(tmp_path: Path) -> None:

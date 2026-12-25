@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
@@ -13,6 +14,9 @@ from typing import Any
 import uuid
 
 from pydantic import BaseModel
+
+from soc_copilot.models import AnomalyWindow, TriageBrief
+from soc_copilot.policy import build_remediation
 
 
 class AuditLogger:
@@ -191,6 +195,38 @@ class AuditLogger:
                 raise
             self._restrict_companion_files()
 
+    def _insert_token_mappings(
+        self,
+        conn: sqlite3.Connection,
+        token_to_real: dict[str, str],
+        run_id: str,
+    ) -> None:
+        if not token_to_real:
+            return
+        now_utc = datetime.now(timezone.utc).isoformat()
+        rows_to_insert: list[tuple[str, str, str, str]] = []
+        for token, real_val in token_to_real.items():
+            existing = conn.execute(
+                "SELECT real_value FROM token_vault WHERE run_id = ? AND token = ?",
+                (run_id, token),
+            ).fetchone()
+            if existing is not None:
+                if str(existing["real_value"]) != real_val:
+                    raise ValueError(
+                        f"AU-9 conflict: token {token!r} in run_id {run_id!r} "
+                        "already maps to a different value."
+                    )
+                continue
+            rows_to_insert.append((run_id, token, real_val, now_utc))
+        if rows_to_insert:
+            conn.executemany(
+                """
+                INSERT INTO token_vault (run_id, token, real_value, updated_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                rows_to_insert,
+            )
+
     def save_token_mappings(
         self,
         token_to_real: dict[str, str],
@@ -203,32 +239,10 @@ class AuditLogger:
         if not token_to_real:
             return
         effective_run_id = run_id if run_id is not None else self.run_id
-        now_utc = datetime.now(timezone.utc).isoformat()
         with closing(self._connect(autocommit=True)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                rows_to_insert: list[tuple[str, str, str, str]] = []
-                for token, real_val in token_to_real.items():
-                    existing = conn.execute(
-                        "SELECT real_value FROM token_vault WHERE run_id = ? AND token = ?",
-                        (effective_run_id, token),
-                    ).fetchone()
-                    if existing is not None:
-                        if str(existing["real_value"]) != real_val:
-                            raise ValueError(
-                                f"AU-9 conflict: token {token!r} in run_id {effective_run_id!r} "
-                                "already maps to a different value."
-                            )
-                        continue
-                    rows_to_insert.append((effective_run_id, token, real_val, now_utc))
-                if rows_to_insert:
-                    conn.executemany(
-                        """
-                        INSERT INTO token_vault (run_id, token, real_value, updated_at)
-                        VALUES (?, ?, ?, ?)
-                        """,
-                        rows_to_insert,
-                    )
+                self._insert_token_mappings(conn, token_to_real, effective_run_id)
                 conn.execute("COMMIT")
             except Exception:
                 if conn.in_transaction:
@@ -306,6 +320,69 @@ class AuditLogger:
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
+    def _insert_event(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        event_type: str,
+        raw_input: str,
+        risk_score: int,
+        action_taken: str,
+        details: dict[str, Any] | BaseModel,
+        project: str,
+        run_id: str,
+    ) -> int:
+        score = int(risk_score)
+        timestamp = datetime.now(timezone.utc).isoformat()
+        input_hash = self.compute_sha256(raw_input)
+        details_str = (
+            details.model_dump_json()
+            if isinstance(details, BaseModel)
+            else json.dumps(details, sort_keys=True, ensure_ascii=False)
+        )
+        prev_row = conn.execute(
+            "SELECT record_hash FROM audit_events ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        prev_hash = (
+            str(prev_row["record_hash"])
+            if prev_row is not None and str(prev_row["record_hash"])
+            else "GENESIS"
+        )
+        record_hash = self.compute_record_hash(
+            run_id=run_id,
+            timestamp=timestamp,
+            project=project,
+            event_type=event_type,
+            input_hash=input_hash,
+            risk_score=score,
+            action_taken=action_taken,
+            details_json=details_str,
+            prev_hash=prev_hash,
+        )
+        cursor = conn.execute(
+            """
+            INSERT INTO audit_events (
+                run_id, timestamp, project, event_type, input_hash,
+                canonical_input_json, risk_score, action_taken, details_json,
+                prev_hash, record_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                timestamp,
+                project,
+                event_type,
+                input_hash,
+                raw_input,
+                score,
+                action_taken,
+                details_str,
+                prev_hash,
+                record_hash,
+            ),
+        )
+        return int(cursor.lastrowid or 0)
+
     def log_event(
         self,
         *,
@@ -323,59 +400,19 @@ class AuditLogger:
             raise ValueError(f"risk_score must be between 0 and 10, got {risk_score}")
 
         effective_run_id = run_id if run_id is not None else self.run_id
-        timestamp = datetime.now(timezone.utc).isoformat()
-        input_hash = self.compute_sha256(raw_input)
-        details_str = (
-            details.model_dump_json()
-            if isinstance(details, BaseModel)
-            else json.dumps(details, sort_keys=True, ensure_ascii=False)
-        )
-
         with closing(self._connect(autocommit=True)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                prev_row = conn.execute(
-                    "SELECT record_hash FROM audit_events ORDER BY id DESC LIMIT 1"
-                ).fetchone()
-                prev_hash = (
-                    str(prev_row["record_hash"])
-                    if prev_row is not None and str(prev_row["record_hash"])
-                    else "GENESIS"
-                )
-                record_hash = self.compute_record_hash(
-                    run_id=effective_run_id,
-                    timestamp=timestamp,
-                    project=project,
+                row_id = self._insert_event(
+                    conn,
                     event_type=event_type,
-                    input_hash=input_hash,
+                    raw_input=raw_input,
                     risk_score=score,
                     action_taken=action_taken,
-                    details_json=details_str,
-                    prev_hash=prev_hash,
+                    details=details,
+                    project=project,
+                    run_id=effective_run_id,
                 )
-                cursor = conn.execute(
-                    """
-                    INSERT INTO audit_events (
-                        run_id, timestamp, project, event_type, input_hash,
-                        canonical_input_json, risk_score, action_taken, details_json,
-                        prev_hash, record_hash
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        effective_run_id,
-                        timestamp,
-                        project,
-                        event_type,
-                        input_hash,
-                        raw_input,
-                        score,
-                        action_taken,
-                        details_str,
-                        prev_hash,
-                        record_hash,
-                    ),
-                )
-                row_id = int(cursor.lastrowid or 0)
                 conn.execute("COMMIT")
             except Exception:
                 if conn.in_transaction:
@@ -383,6 +420,83 @@ class AuditLogger:
                 raise
             self._restrict_companion_files()
         return row_id
+
+    def record_triage_run(
+        self,
+        token_to_real: dict[str, str],
+        records: Sequence[tuple[AnomalyWindow, TriageBrief]],
+        *,
+        project: str = "airgapped-soc-copilot",
+        run_id: str | None = None,
+    ) -> list[int]:
+        """Persist token mappings and SI-12 tokenized triage events atomically in one transaction."""
+        if not token_to_real and not records:
+            return []
+
+        effective_run_id = run_id if run_id is not None else self.run_id
+        projected: list[tuple[str, str, int, str, dict[str, Any]]] = []
+        for win, brief in records:
+            risk_score = int(brief.severity_score)
+            if not (0 <= risk_score <= 10):
+                raise ValueError(f"risk_score must be between 0 and 10, got {risk_score}")
+            tokenized_cmd = build_remediation(
+                brief.recommended_action,
+                brief.resolved_target,
+                incident_id=brief.incident_id,
+                target_token=brief.target_token,
+            ).tokenized_command
+            tokenized_audit_details = {
+                "incident_id": brief.incident_id,
+                "run_id": effective_run_id,
+                "source_type": win.source_type,
+                "offending_ip_token": win.offending_ip_token,
+                "target_host_token": win.target_host_token,
+                "target_user_tokens": win.target_user_tokens,
+                "target_token": brief.target_token,
+                "recommended_action": brief.recommended_action,
+                "tokenized_remediation_command": tokenized_cmd,
+                "mitre_attack_id": brief.mitre_attack_id,
+                "mitre_name": brief.mitre_name,
+                "confidence": brief.confidence,
+                "event_count": brief.event_count,
+                "log_injection_alert": brief.log_injection_alert,
+                "degraded_inference": brief.degraded_inference,
+            }
+            action_taken = f"{brief.recommended_action}: {tokenized_cmd}"
+            projected.append(
+                (
+                    brief.mitre_attack_id,
+                    win.model_dump_json(),
+                    risk_score,
+                    action_taken,
+                    tokenized_audit_details,
+                )
+            )
+
+        with closing(self._connect(autocommit=True)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._insert_token_mappings(conn, token_to_real, effective_run_id)
+                row_ids = [
+                    self._insert_event(
+                        conn,
+                        event_type=event_type,
+                        raw_input=raw_input,
+                        risk_score=risk_score,
+                        action_taken=action_taken,
+                        details=details,
+                        project=project,
+                        run_id=effective_run_id,
+                    )
+                    for event_type, raw_input, risk_score, action_taken, details in projected
+                ]
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+            self._restrict_companion_files()
+        return row_ids
 
     def fetch_recent_events(
         self,
@@ -405,6 +519,58 @@ class AuditLogger:
         with closing(self._connect()) as conn:
             rows = conn.execute(query, params).fetchall()
             return [dict(row) for row in rows]
+
+    @classmethod
+    def _verify_row(
+        cls,
+        row: sqlite3.Row,
+        *,
+        expected_prev: str,
+        expected_input: str | None = None,
+        allow_legacy_unhashed: bool = False,
+        seen_hashed: bool = False,
+        require_legacy_input_hash: bool = False,
+    ) -> tuple[bool, str, bool]:
+        stored_record_hash = str(row["record_hash"])
+        if not stored_record_hash:
+            if not allow_legacy_unhashed or seen_hashed:
+                return False, expected_prev, seen_hashed
+            canonical = str(row["canonical_input_json"])
+            if expected_input is not None:
+                candidate = expected_input
+            elif require_legacy_input_hash:
+                candidate = canonical
+            else:
+                if canonical and str(row["input_hash"]) != cls.compute_sha256(canonical):
+                    return False, expected_prev, seen_hashed
+                return True, "GENESIS", seen_hashed
+            if str(row["input_hash"]) != cls.compute_sha256(candidate):
+                return False, expected_prev, seen_hashed
+            return True, "GENESIS", seen_hashed
+
+        candidate = (
+            expected_input
+            if expected_input is not None
+            else str(row["canonical_input_json"])
+        )
+        if str(row["input_hash"]) != cls.compute_sha256(candidate):
+            return False, expected_prev, seen_hashed
+        if str(row["prev_hash"]) != expected_prev:
+            return False, expected_prev, seen_hashed
+        expected_record_hash = cls.compute_record_hash(
+            run_id=str(row["run_id"]),
+            timestamp=str(row["timestamp"]),
+            project=str(row["project"]),
+            event_type=str(row["event_type"]),
+            input_hash=str(row["input_hash"]),
+            risk_score=int(row["risk_score"]),
+            action_taken=str(row["action_taken"]),
+            details_json=str(row["details_json"]),
+            prev_hash=str(row["prev_hash"]),
+        )
+        if stored_record_hash != expected_record_hash:
+            return False, expected_prev, seen_hashed
+        return True, stored_record_hash, True
 
     def verify_record_integrity(
         self,
@@ -431,45 +597,26 @@ class AuditLogger:
             ).fetchone()
             if row is None:
                 return False
-            candidate = (
-                expected_input
-                if expected_input is not None
-                else str(row["canonical_input_json"])
-            )
-            if str(row["input_hash"]) != self.compute_sha256(candidate):
-                return False
-
             stored_record_hash = str(row["record_hash"])
-            if not stored_record_hash:
-                return bool(allow_legacy_unhashed)
-
-            expected_record_hash = self.compute_record_hash(
-                run_id=str(row["run_id"]),
-                timestamp=str(row["timestamp"]),
-                project=str(row["project"]),
-                event_type=str(row["event_type"]),
-                input_hash=str(row["input_hash"]),
-                risk_score=int(row["risk_score"]),
-                action_taken=str(row["action_taken"]),
-                details_json=str(row["details_json"]),
-                prev_hash=str(row["prev_hash"]),
+            expected_prev = "GENESIS"
+            if stored_record_hash:
+                prev_row = conn.execute(
+                    "SELECT record_hash FROM audit_events WHERE id < ? ORDER BY id DESC LIMIT 1",
+                    (int(row["id"]),),
+                ).fetchone()
+                expected_prev = (
+                    str(prev_row["record_hash"])
+                    if prev_row is not None and str(prev_row["record_hash"])
+                    else "GENESIS"
+                )
+            ok, _, _ = self._verify_row(
+                row,
+                expected_prev=expected_prev,
+                expected_input=expected_input,
+                allow_legacy_unhashed=allow_legacy_unhashed,
+                require_legacy_input_hash=True,
             )
-            if stored_record_hash != expected_record_hash:
-                return False
-
-            prev_row = conn.execute(
-                "SELECT record_hash FROM audit_events WHERE id < ? ORDER BY id DESC LIMIT 1",
-                (int(row["id"]),),
-            ).fetchone()
-            expected_prev = (
-                str(prev_row["record_hash"])
-                if prev_row is not None and str(prev_row["record_hash"])
-                else "GENESIS"
-            )
-            if str(row["prev_hash"]) != expected_prev:
-                return False
-
-            return True
+            return ok
 
     def verify_chain(self, *, allow_legacy_unhashed: bool = False) -> bool:
         """Verify every audit_events row in id order from GENESIS (input_hash, record_hash, prev_hash)."""
@@ -487,37 +634,14 @@ class AuditLogger:
             expected_prev = "GENESIS"
             seen_hashed = False
             for row in rows:
-                stored_record_hash = str(row["record_hash"])
-                if not stored_record_hash:
-                    if not allow_legacy_unhashed or seen_hashed:
-                        return False
-                    canonical = str(row["canonical_input_json"])
-                    if canonical and str(row["input_hash"]) != self.compute_sha256(canonical):
-                        return False
-                    expected_prev = "GENESIS"
-                    continue
-
-                if str(row["input_hash"]) != self.compute_sha256(str(row["canonical_input_json"])):
-                    return False
-
-                if str(row["prev_hash"]) != expected_prev:
-                    return False
-
-                expected_record_hash = self.compute_record_hash(
-                    run_id=str(row["run_id"]),
-                    timestamp=str(row["timestamp"]),
-                    project=str(row["project"]),
-                    event_type=str(row["event_type"]),
-                    input_hash=str(row["input_hash"]),
-                    risk_score=int(row["risk_score"]),
-                    action_taken=str(row["action_taken"]),
-                    details_json=str(row["details_json"]),
-                    prev_hash=str(row["prev_hash"]),
+                ok, expected_prev, seen_hashed = self._verify_row(
+                    row,
+                    expected_prev=expected_prev,
+                    allow_legacy_unhashed=allow_legacy_unhashed,
+                    seen_hashed=seen_hashed,
+                    require_legacy_input_hash=False,
                 )
-                if stored_record_hash != expected_record_hash:
+                if not ok:
                     return False
-
-                expected_prev = stored_record_hash
-                seen_hashed = True
 
             return True

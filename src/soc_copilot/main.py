@@ -30,7 +30,6 @@ from soc_copilot.models import (
 from soc_copilot.parser import parse_auth_log, parse_pcap_or_tsv
 from soc_copilot.policy import (
     build_degraded_assessment,
-    build_remediation,
     build_triage_brief,
     format_lock_user_caveat,
 )
@@ -356,8 +355,8 @@ def run_pipeline(
 
     client = llm_client if llm_client is not None else LocalLLMClient(cfg)
     logger = db_logger if db_logger is not None else AuditLogger(cfg.db_path)
-    logger.save_token_mappings(sanitizer.token_to_real)
     briefs: list[TriageBrief] = []
+    audit_records: list[tuple[AnomalyWindow, TriageBrief]] = []
     degraded_count = 0
 
     for idx, win in enumerate(windows, start=1):
@@ -384,42 +383,11 @@ def run_pipeline(
                 )
             )
 
-        # Store tokenized telemetry in audit_events (SI-12) alongside tokenized containment command;
-        # post-incident resolution is supported via the companion token_vault table (AU-3)
-        tokenized_cmd = build_remediation(
-            brief.recommended_action,
-            brief.resolved_target,
-            incident_id=brief.incident_id,
-            target_token=brief.target_token,
-        ).tokenized_command
-
-        tokenized_audit_details = {
-            "incident_id": brief.incident_id,
-            "run_id": logger.run_id,
-            "source_type": win.source_type,
-            "offending_ip_token": win.offending_ip_token,
-            "target_host_token": win.target_host_token,
-            "target_user_tokens": win.target_user_tokens,
-            "target_token": brief.target_token,
-            "recommended_action": brief.recommended_action,
-            "tokenized_remediation_command": tokenized_cmd,
-            "mitre_attack_id": brief.mitre_attack_id,
-            "mitre_name": brief.mitre_name,
-            "confidence": brief.confidence,
-            "event_count": brief.event_count,
-            "log_injection_alert": brief.log_injection_alert,
-            "degraded_inference": brief.degraded_inference,
-        }
-        logger.log_event(
-            event_type=brief.mitre_attack_id,
-            raw_input=win.model_dump_json(),
-            risk_score=brief.severity_score,
-            action_taken=f"{brief.recommended_action}: {tokenized_cmd}",
-            details=tokenized_audit_details,
-            run_id=logger.run_id,
-        )
+        audit_records.append((win, brief))
         render_rich_brief(brief, out_console=out_console)
         briefs.append(brief)
+
+    logger.record_triage_run(sanitizer.token_to_real, audit_records)
 
     if degraded_count:
         out_console.print(
