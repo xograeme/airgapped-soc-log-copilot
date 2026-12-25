@@ -100,6 +100,31 @@ def test_build_remediation_rejects_this_network_ipv4_and_unknown_action() -> Non
         build_remediation("BLOCK_HOST", "203.0.113.45", "INC-01")  # type: ignore[arg-type]
 
 
+def test_build_remediation_supports_global_ipv6_and_rejects_reserved_or_zone_ipv6() -> None:
+    block = build_remediation("BLOCK_IP", "2001:0db8::0042", "INC-06", "[EXTERNAL_IP_1]")
+    assert block.command == (
+        "sudo ufw insert 1 deny from 2001:db8::42 to any comment 'INC-06'"
+    )
+    assert block.tokenized_command == (
+        "sudo ufw insert 1 deny from [EXTERNAL_IP_1] to any comment 'INC-06'"
+    )
+
+    limit = build_remediation("RATE_LIMIT_SSH", "2001:db8::42", "INC-07", "[EXTERNAL_IP_1]")
+    assert limit.command == (
+        "sudo ufw limit from 2001:db8::42 to any port 22 proto tcp comment 'INC-07'"
+    )
+    assert limit.tokenized_command == (
+        "sudo ufw limit from [EXTERNAL_IP_1] to any port 22 proto tcp comment 'INC-07'"
+    )
+
+    for ip in ("::1", "::", "fe80::1", "fec0::1", "ff02::1", "::ffff:127.0.0.1"):
+        with pytest.raises(ValueError, match="Refusing to block reserved/loopback"):
+            build_remediation("BLOCK_IP", ip, "INC-06", "[EXTERNAL_IP_1]")
+
+    with pytest.raises(ipaddress.AddressValueError):
+        build_remediation("BLOCK_IP", "fe80::1%eth0", "INC-06", "[EXTERNAL_IP_1]")
+
+
 def test_format_prompt_mapping_guidance_includes_rules() -> None:
     guidance = format_prompt_mapping_guidance()
     assert guidance.strip()

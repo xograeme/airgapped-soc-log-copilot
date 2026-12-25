@@ -197,25 +197,38 @@ def _ip_block_unsafe(window: AnomalyWindow) -> bool:
     )
 
 
-def _is_reserved_ipv4(ip_obj: ipaddress.IPv4Address) -> bool:
+def _is_reserved_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv4Address):
+        return (
+            ip_obj.is_loopback
+            or ip_obj.is_unspecified
+            or ip_obj in THIS_NETWORK_IPV4
+            or ip_obj.is_multicast
+            or ip_obj.is_link_local
+            or ip_obj.is_reserved
+            or str(ip_obj) == "255.255.255.255"
+        )
+    if ip_obj.ipv4_mapped is not None:
+        return _is_reserved_ip(ip_obj.ipv4_mapped)
     return (
         ip_obj.is_loopback
         or ip_obj.is_unspecified
-        or ip_obj in THIS_NETWORK_IPV4
-        or ip_obj.is_multicast
         or ip_obj.is_link_local
+        or ip_obj.is_site_local
+        or ip_obj.is_multicast
         or ip_obj.is_reserved
-        or str(ip_obj) == "255.255.255.255"
     )
 
 
-def _is_blockable_ipv4(ip_str: str) -> bool:
-    """Return True when ip_str is a valid non-reserved, non-loopback IPv4 address safe for UFW."""
-    try:
-        ip_obj = ipaddress.IPv4Address(ip_str)
-    except ipaddress.AddressValueError:
+def _is_blockable_ip(ip_str: str) -> bool:
+    """Return True when ip_str is a valid non-reserved IPv4/IPv6 address safe for UFW."""
+    if "%" in ip_str:
         return False
-    return not _is_reserved_ipv4(ip_obj)
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return not _is_reserved_ip(ip_obj)
 
 
 def _lockable_user_tokens(window: AnomalyWindow, sanitizer: LogSanitizer) -> list[str]:
@@ -247,9 +260,16 @@ def build_remediation(
         raise ValueError(f"Invalid target_token format: {target_token!r}")
 
     if action in ("BLOCK_IP", "RATE_LIMIT_SSH"):
-        ip_obj = ipaddress.IPv4Address(resolved_target)
-        if _is_reserved_ipv4(ip_obj):
-            raise ValueError(f"Refusing to block reserved/loopback IPv4 address: {ip_obj}")
+        if "%" in resolved_target:
+            raise ipaddress.AddressValueError(
+                f"Zone-scoped IPv6 address not permitted for UFW: {resolved_target!r}"
+            )
+        try:
+            ip_obj = ipaddress.ip_address(resolved_target)
+        except ValueError as exc:
+            raise ipaddress.AddressValueError(str(exc)) from exc
+        if _is_reserved_ip(ip_obj):
+            raise ValueError(f"Refusing to block reserved/loopback IP address: {ip_obj}")
         if action == "BLOCK_IP":
             return Remediation(
                 command=f"sudo ufw insert 1 deny from {ip_obj} to any comment '{incident_id}'",
@@ -333,12 +353,12 @@ def build_triage_brief(
             resolved_target = "NONE"
         else:
             candidate_ip = sanitizer.resolve_token(chosen_token) or ""
-            if _is_blockable_ipv4(candidate_ip):
+            if _is_blockable_ip(candidate_ip):
                 resolved_target = candidate_ip
             else:
                 # When offending_ip_token is [UNKNOWN_SESSION_IP] or resolves to an un-blockable
-                # address (e.g. loopback 127.0.0.1, link-local, or IPv6), prefer locking a valid
-                # non-root user if available, otherwise fall back to passive monitoring.
+                # address (e.g. loopback, link-local, reserved, or zone-scoped IPv6), prefer
+                # locking a valid non-root user if available, otherwise fall back to monitoring.
                 clean_users = _lockable_user_tokens(window, sanitizer)
                 if clean_users:
                     action = "LOCK_USER"
@@ -358,7 +378,7 @@ def build_triage_brief(
             resolved_target = sanitizer.resolve_token(chosen_token) or ""
         else:
             candidate_ip = sanitizer.resolve_token(window.offending_ip_token) or ""
-            if not _ip_block_unsafe(window) and _is_blockable_ipv4(candidate_ip):
+            if not _ip_block_unsafe(window) and _is_blockable_ip(candidate_ip):
                 action = "BLOCK_IP"
                 chosen_token = window.offending_ip_token
                 resolved_target = candidate_ip

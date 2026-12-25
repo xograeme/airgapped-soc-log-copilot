@@ -1022,3 +1022,51 @@ def test_pipeline_does_not_render_containment_commands_when_audit_commit_fails(
     assert "sudo ufw" not in rendered
     assert "Incident Triage Brief" not in rendered
     assert logger.fetch_recent_events() == []
+
+
+def test_pipeline_end_to_end_ipv6_ssh_containment_and_si12_audit(tmp_path: Path) -> None:
+    log_file = tmp_path / "ipv6_auth.log"
+    log_file.write_text(
+        "\n".join(
+            f"Nov 05 03:14:0{i} gc-srv01 sshd[100]: Failed password for invalid user admin "
+            f"from 2001:0db8::0042 port 4000{i} ssh2"
+            for i in range(1, 6)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    mock_llm = MagicMock()
+    mock_llm.assess_anomaly.return_value = LLMIncidentAssessment(
+        attack_summary=(
+            "Observed 5 failed SSH password attempts from [EXTERNAL_IP_1] against "
+            "[HOST_1] targeting [USER_1]."
+        ),
+        mitre_attack_id="T1110.001",
+        severity_score=7,
+        confidence="High",
+        recommended_action="BLOCK_IP",
+        target_token="[EXTERNAL_IP_1]",
+    )
+    logger = AuditLogger(tmp_path / "audit.db")
+
+    windows, briefs, _ = run_pipeline(
+        auth_log=log_file,
+        threshold=1,
+        llm_client=mock_llm,
+        db_logger=logger,
+        out_console=QUIET_CONSOLE,
+    )
+
+    assert len(windows) == 1
+    assert len(briefs) == 1
+    brief = briefs[0]
+    assert brief.resolved_target == "2001:db8::42"
+    assert brief.ufw_remediation_command == (
+        "sudo ufw insert 1 deny from 2001:db8::42 to any comment 'SOC-001'"
+    )
+    rows = logger.fetch_recent_events()
+    assert len(rows) == 1
+    assert "2001:db8::42" not in rows[0]["details_json"]
+    assert "2001:db8::42" not in rows[0]["action_taken"]
+    assert logger.verify_chain() is True
+    assert logger.resolve_token_for_event(rows[0]["id"], "[EXTERNAL_IP_1]") == "2001:db8::42"
