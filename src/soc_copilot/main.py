@@ -261,7 +261,7 @@ def format_markdown_report(
 
 
 def render_rich_brief(brief: TriageBrief, out_console: Console = console) -> None:
-    """Render a TriageBrief to the terminal using ASCII-safe Rich panels and tables."""
+    """Render a TriageBrief to the terminal using Rich panels and tables."""
     if brief.log_injection_alert:
         out_console.print(
             Panel(
@@ -277,7 +277,7 @@ def render_rich_brief(brief: TriageBrief, out_console: Console = console) -> Non
         header_style="bold cyan",
     )
     table.add_column("Field", style="bold")
-    table.add_column("Value")
+    table.add_column("Value", overflow="fold")
     table.add_row(
         "MITRE ATT&CK",
         escape(f"{brief.mitre_attack_id} - {brief.mitre_name} ({brief.mitre_tactic})"),
@@ -348,7 +348,7 @@ def run_pipeline(
             )
         vault_table = Table(title="Run-Scoped Local Token Vault (Dry-Run Proof)", header_style="bold magenta")
         vault_table.add_column("Token")
-        vault_table.add_column("Original Value")
+        vault_table.add_column("Original Value", overflow="fold")
         for tok, val in sanitizer.token_to_real.items():
             vault_table.add_row(Text(tok), Text(val))
         out_console.print(vault_table)
@@ -450,7 +450,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=Path,
         action="extend",
         nargs="+",
-        help="Path(s) to static tshark .tsv or .pcap file(s)",
+        help="Path(s) to static tshark .tsv, .pcap, or .pcapng file(s)",
     )
     parser.add_argument("--threshold", type=int, help="Minimum event count threshold")
     parser.add_argument(
@@ -464,7 +464,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Sanitize and print windows without calling Ollama",
     )
-    parser.add_argument("--export-md", type=Path, help="Export Markdown triage report to file")
+    parser.add_argument(
+        "--export-md",
+        type=Path,
+        help="Export local-only Markdown triage report with Token Vault (0o600 on POSIX)",
+    )
     parser.add_argument(
         "--verify-audit",
         action="store_true",
