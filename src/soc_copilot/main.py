@@ -472,7 +472,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--verify-audit",
         action="store_true",
-        help="Verify SQLite audit_events schema, AU-9 triggers, and SHA-256 hash chain read-only (uses DB_PATH) and exit 0/1.",
+        help="Verify SQLite audit_events schema, AU-9 triggers, and SHA-256 hash chain read-only (uses --db-path or DB_PATH) and exit 0/1.",
     )
     parser.add_argument(
         "--db-path",
