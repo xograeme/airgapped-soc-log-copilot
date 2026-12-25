@@ -3,7 +3,7 @@
 ![Python 3.11–3.15](https://img.shields.io/badge/Python-3.11--3.15%20(CI%3A%203.11--3.13%20%7C%20Local%3A%203.15.0)-blue)
 ![CI Workflow](https://img.shields.io/badge/CI-GitHub%20Actions%20(Ubuntu%20%2B%20Windows%20Pytest)-brightgreen)
 ![Ollama](https://img.shields.io/badge/LLM-Local%20Ollama%20(127.0.0.1)-success)
-![Tests](https://img.shields.io/badge/Pytest-272%20Passing-brightgreen)
+![Tests](https://img.shields.io/badge/Pytest-282%20Passing-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue)
 ![GoC Alignment](https://img.shields.io/badge/Controls-ITSP.10.033%20%7C%20ITSP.80.101-red)
 
@@ -24,7 +24,7 @@ Furthermore, passing raw untrusted logs to an LLM exposes the SOC to three criti
 1. **Deterministic Pre-Aggregation (`src/soc_copilot/parser.py` — `SI-4`, `AU-6`, `OWASP LLM06:2026` Unbounded Consumption):** Parses static BSD and ISO-8601/RFC-5424 `auth.log` files plus `tshark` `.pcap`/`.tsv` exports, pre-scans full untruncated lines (including unmatched `CRON`/`systemd` lines and malformed TSV rows) via Unicode-normalized `contains_prompt_injection()` before parsing (4096-char parse cap, 300-char sanitized display cap), correlates stateful `sudo` escalation sessions strictly from authenticated `SSH_ACCEPTED_RE` / PAM `rhost` events, keys anomaly buckets by `(ip_token, target_host)` (and per-user for `[UNKNOWN_SESSION_IP]`), and classifies TCP SYN scan probes, ACK web C2 flows, and general TCP flows (filtering candidate anomaly windows by event count threshold).
 2. **Bidirectional Token Vault & Anti-Injection Scrubber (`src/soc_copilot/core/sanitizer.py` — `SI-12`, `OWASP LLM01`):** Strips ANSI/CSI/OSC/control/zero-width/format characters while preserving raw forensic values, runs shadow-copy NFKC + combining-mark-stripped + confusable-homoglyph scanning (`contains_prompt_injection()`), neutralizes prompt/shell injection markers and token-spoofing attempts in usernames (`[SUSPICIOUS_USER_PAYLOAD_N]`), syslog hostnames (`[SUSPICIOUS_HOST_PAYLOAD_N]`), and trailing free-text commands (`[REDACTED_INJECTION_PAYLOAD]`), tokenizes valid syslog hostnames (`[HOST_N]`), redacts ASCII Luhn-verified Canadian SINs (`[REDACTED_SIN]`), and replaces internal IPv4/IPv6 addresses (RFC 1918, loopback, link-local, ULA — `[INTERNAL_HOST_N]`) alongside external IPv4/IPv6 addresses (`[EXTERNAL_IP_N]`) *before* prompt construction.
 3. **Loopback-Locked Structured Inference (`src/soc_copilot/core/config.py`, `src/soc_copilot/core/llm_client.py` — `CCCS ITSP.80.101`):** `AppConfig` enforces `ALLOWED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}` (rejecting credentials, paths, queries, and control characters), `LocalLLMClient` disables proxy/redirect egress (`trust_env=False`, `follow_redirects=False`), fences telemetry inside `<untrusted_telemetry>` XML tags with strictly $O(L)$ linear tag/comment/CDATA/homoglyph neutralization, and constrains local Ollama (`temperature=0.0`) to an 8-technique `AllowedMitreID` Pydantic JSON schema (`src/soc_copilot/models.py`).
-4. **Deterministic Python `ufw` Synthesis & Hash-Chained Run-Scoped SQLite Audit Trail (`src/soc_copilot/models.py`, `src/soc_copilot/main.py`, `src/soc_copilot/core/db_logger.py` — `AU-2`, `AU-3`, `AU-9`):** The LLM selects only an action enum (`BLOCK_IP`, `RATE_LIMIT_SSH`, `LOCK_USER`, `MONITOR_ONLY`), with optional policy auto-escalation configurable via `--escalate-threshold` / `ESCALATE_THRESHOLD` and automatic `MONITOR_ONLY` protection for both outbound internal-workstation PCAP flows and inbound external-to-internal `WEB_PROTOCOL_C2_FLOW` windows (guarded against 1-SYN HTTPS handshake spoofing via `_is_syn_port_scan()`). Python resolves the target token locally, validates IPv4 targets via `ipaddress.IPv4Address` (blocking `0.0.0.0/8`, loopback, link-local, multicast, reserved, broadcast, `root` lockouts, and shell metacharacters), logs tokenized audit records to `audit_events` with full-row SHA-256 `record_hash` chained via `prev_hash` (`GENESIS` chain) alongside a `run_id`-scoped persistent append-only `token_vault` table enforced by SQLite `BEFORE UPDATE`/`BEFORE DELETE` triggers (`AU-9`), and outputs a Human-in-the-Loop (HITL) triage brief.
+4. **Deterministic Python `ufw` Synthesis & Hash-Chained Run-Scoped SQLite Audit Trail (`src/soc_copilot/policy.py`, `src/soc_copilot/main.py`, `src/soc_copilot/core/db_logger.py` — `AU-2`, `AU-3`, `AU-9`):** The LLM selects only an action enum (`BLOCK_IP`, `RATE_LIMIT_SSH`, `LOCK_USER`, `MONITOR_ONLY`), with optional policy auto-escalation configurable via `--escalate-threshold` / `ESCALATE_THRESHOLD` and automatic `MONITOR_ONLY` protection for both outbound internal-workstation PCAP flows and inbound external-to-internal `WEB_PROTOCOL_C2_FLOW` windows (guarded against 1-SYN HTTPS handshake spoofing via `_is_syn_port_scan()`). Python resolves the target token locally, validates IPv4 targets via `ipaddress.IPv4Address` (blocking `0.0.0.0/8`, loopback, link-local, multicast, reserved, broadcast, `root` lockouts, and shell metacharacters), logs tokenized audit records to `audit_events` with full-row SHA-256 `record_hash` chained via `prev_hash` (`GENESIS` chain) alongside a `run_id`-scoped persistent append-only `token_vault` table enforced by SQLite `BEFORE UPDATE`/`BEFORE DELETE` triggers (`AU-9`), and outputs a Human-in-the-Loop (HITL) triage brief.
 
 ---
 
@@ -48,7 +48,7 @@ flowchart LR
     end
 
     subgraph Output["4. Deterministic Verification & HITL Output (AU-3 / AU-6 / AU-9)"]
-        LLM -->|"LLMIncidentAssessment"| M1["models.py + main.py<br/>ipaddress Validator & UFW Builder"]
+        LLM -->|"LLMIncidentAssessment"| M1["policy.py + main.py<br/>Triage Policy & UFW Builder"]
         V1 -.->|"Local Token Resolution"| M1
         V1 -->|"Persist Run Mapping<br/>(token_vault)"| DB[("core/db_logger.py<br/>SQLite WAL: audit_events<br/>(SHA-256 Chain) + token_vault")]
         M1 -->|"Tokenized Audit Record<br/>(audit_events)"| DB
@@ -103,7 +103,7 @@ pip install -r requirements.txt
 pip install -e .           # Offline/air-gapped: pip install --no-build-isolation --no-deps -e .
 cp .env.example .env
 
-# 2. Run the 272-test automated pytest suite (matches .github/workflows/ci.yml; no Ollama or tshark required)
+# 2. Run the 282-test automated pytest suite (matches .github/workflows/ci.yml; no Ollama or tshark required)
 pytest -v
 
 # 3. Run in Dry-Run mode (inspect sanitized AnomalyWindows & Token Vault without Ollama; supports `soc-copilot` or `python -m soc_copilot`)

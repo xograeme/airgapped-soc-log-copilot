@@ -1,0 +1,29 @@
+# Air-Gapped SOC Log & PCAP Copilot
+
+Local-only SOC triage context for ingesting raw host and network telemetry, stripping sensitive identifiers before local inference, applying containment rules, and recording tamper-evident audit trails.
+
+## Language
+
+**Anomaly Window**:
+A time-bounded cluster of sanitized telemetry events that crosses an alert threshold and requires triage.
+_Avoid_: Alert batch, event bucket, log chunk
+
+**Token Vault**:
+The local mapping between real sensitive identifiers (IP addresses, hostnames, usernames) and their reversible placeholder tokens, kept strictly out of LLM prompts and audit events.
+_Avoid_: PII map, lookup table, redaction cache
+
+**Threat Assessment**:
+The structured MITRE ATT&CK classification, severity, and recommended action produced for an **Anomaly Window** by local inference or deterministic degraded fallback.
+_Avoid_: LLM output, model verdict, triage result
+
+**Triage Policy**:
+The deterministic set of indicator-to-MITRE mappings, containment safety guards, self-healing action rules, and dual (resolved and tokenized) remediation templates applied to every **Anomaly Window** and **Threat Assessment**.
+_Avoid_: Guardrails, containment helper, fallback rules
+
+**Triage Brief**:
+The analyst-facing incident decision produced by applying **Triage Policy** to an **Anomaly Window** and its **Threat Assessment**, pairing an escalation verdict with a human-in-the-loop remediation command.
+_Avoid_: Incident report, response plan, output card
+
+**Audit Trail**:
+The local append-only, hash-chained record of tokenized triage decisions kept separate from the **Token Vault** to satisfy data-minimization and tamper-evidence controls.
+_Avoid_: Audit log, DB history, event table

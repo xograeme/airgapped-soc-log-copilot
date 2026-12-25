@@ -1,9 +1,7 @@
-"""Pydantic data contracts, 8-ID MITRE ATT&CK allowlist, and deterministic UFW builder."""
+"""Pydantic data contracts and 8-ID MITRE ATT&CK allowlist."""
 
 from __future__ import annotations
 
-import ipaddress
-import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -64,10 +62,6 @@ MITRE_CATALOG: dict[str, dict[str, str]] = {
     },
 }
 
-SAFE_ACCOUNT_RE = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,31}\Z")
-SAFE_INCIDENT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}\Z")
-THIS_NETWORK_IPV4 = ipaddress.IPv4Network("0.0.0.0/8")
-
 
 class AnomalyWindow(BaseModel):
     """Sanitized, pre-aggregated telemetry summary sent to the local LLM."""
@@ -125,45 +119,3 @@ class TriageBrief(LLMIncidentAssessment):
     log_injection_alert: bool = False
     degraded_inference: bool = False
     ufw_remediation_command: str
-
-
-def build_ufw_remediation(
-    action: AllowedAction,
-    resolved_target: str,
-    incident_id: str = "SOC-001",
-) -> str:
-    """Deterministically build an advisory containment command after strict input validation.
-
-    Defends against OWASP LLM10:2026 (Improper Output Handling) and LLM03:2026 (Excessive Agency)
-    by validating IPs via Python's ipaddress module rather than trusting LLM-generated shell syntax.
-    """
-    if not SAFE_INCIDENT_ID_RE.match(incident_id):
-        raise ValueError(f"Invalid incident_id format: {incident_id!r}")
-
-    if action in ("BLOCK_IP", "RATE_LIMIT_SSH"):
-        ip_obj = ipaddress.IPv4Address(resolved_target)
-        if (
-            ip_obj.is_loopback
-            or ip_obj.is_unspecified
-            or ip_obj in THIS_NETWORK_IPV4
-            or ip_obj.is_multicast
-            or ip_obj.is_link_local
-            or ip_obj.is_reserved
-            or str(ip_obj) == "255.255.255.255"
-        ):
-            raise ValueError(f"Refusing to block reserved/loopback IPv4 address: {ip_obj}")
-        if action == "BLOCK_IP":
-            return f"sudo ufw insert 1 deny from {ip_obj} to any comment '{incident_id}'"
-        return f"sudo ufw limit from {ip_obj} to any port 22 proto tcp comment '{incident_id}'"
-
-    if action == "LOCK_USER":
-        if not SAFE_ACCOUNT_RE.match(resolved_target):
-            raise ValueError(f"Unsafe username characters detected in {resolved_target!r}")
-        if resolved_target.lower() == "root":
-            raise ValueError("Refusing to generate account lockout command for root")
-        return f"sudo usermod -L {resolved_target}"
-
-    if action == "MONITOR_ONLY":
-        return "# No automated containment required; continue monitoring"
-
-    raise ValueError(f"Unsupported remediation action: {action!r}")

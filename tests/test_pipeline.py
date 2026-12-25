@@ -11,8 +11,9 @@ from rich.console import Console
 
 from soc_copilot.core.db_logger import AuditLogger
 from soc_copilot.core.sanitizer import LogSanitizer
-from soc_copilot.main import build_degraded_assessment, build_triage_brief, run_pipeline
+from soc_copilot.main import run_pipeline
 from soc_copilot.models import AnomalyWindow, LLMIncidentAssessment
+from soc_copilot.policy import build_degraded_assessment, build_triage_brief
 
 QUIET_CONSOLE = Console(quiet=True)
 SAMPLE_DATA_DIR = Path(__file__).resolve().parent.parent / "sample_data"

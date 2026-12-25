@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 from dataclasses import replace
 from datetime import datetime, timezone
-import ipaddress
 import os
 from pathlib import Path
 import re
@@ -24,17 +23,17 @@ from soc_copilot.core.db_logger import AuditLogger
 from soc_copilot.core.llm_client import LocalLLMClient
 from soc_copilot.core.sanitizer import LogSanitizer
 from soc_copilot.models import (
-    MITRE_CATALOG,
-    SAFE_ACCOUNT_RE,
-    THIS_NETWORK_IPV4,
-    AllowedAction,
-    AllowedMitreID,
     AnomalyWindow,
     LLMIncidentAssessment,
     TriageBrief,
-    build_ufw_remediation,
 )
 from soc_copilot.parser import parse_auth_log, parse_pcap_or_tsv
+from soc_copilot.policy import (
+    build_degraded_assessment,
+    build_remediation,
+    build_triage_brief,
+    format_lock_user_caveat,
+)
 
 
 def _configure_utf8_stdio() -> None:
@@ -51,158 +50,6 @@ def _configure_utf8_stdio() -> None:
 console = Console()
 
 
-def _is_syn_port_scan(window: AnomalyWindow) -> bool:
-    """Return True when a window shows genuine TCP SYN port-scan evidence (not a lone handshake SYN)."""
-    syn_count = window.event_breakdown.get("TCP_SYN_SCAN_PROBE", 0)
-    return syn_count >= 5 or (syn_count >= 2 and len(window.dst_ports) >= 2)
-
-
-def _ip_block_unsafe(window: AnomalyWindow) -> bool:
-    """Return True when blocking the window's offending IP would be a self-inflicted outage.
-
-    Applies to pcap_flow windows without genuine TCP SYN scan evidence: an internal source is
-    ordinary outbound web traffic, and an external source talking to an internal host on web
-    ports is ordinary inbound client traffic, not containable C2.
-    """
-    if window.source_type != "pcap_flow" or _is_syn_port_scan(window):
-        return False
-    if window.offending_ip_token.startswith("[INTERNAL_HOST_"):
-        return True
-    return (
-        window.target_host_token.startswith("[INTERNAL_HOST_")
-        and "WEB_PROTOCOL_C2_FLOW" in window.event_breakdown
-    )
-
-
-def _is_blockable_ipv4(ip_str: str) -> bool:
-    """Return True when ip_str is a valid non-reserved, non-loopback IPv4 address safe for UFW."""
-    try:
-        ip_obj = ipaddress.IPv4Address(ip_str)
-    except ipaddress.AddressValueError:
-        return False
-    return not (
-        ip_obj.is_loopback
-        or ip_obj.is_unspecified
-        or ip_obj in THIS_NETWORK_IPV4
-        or ip_obj.is_multicast
-        or ip_obj.is_link_local
-        or ip_obj.is_reserved
-        or str(ip_obj) == "255.255.255.255"
-    )
-
-
-def _lockable_user_tokens(window: AnomalyWindow, sanitizer: LogSanitizer) -> list[str]:
-    """Return [USER_N] tokens that resolve to a safe, non-root account (LOCK_USER candidates)."""
-    return [
-        t
-        for t in window.target_user_tokens
-        if t.startswith("[USER_")
-        and (u := sanitizer.resolve_token(t))
-        and u.lower() != "root"
-        and SAFE_ACCOUNT_RE.match(u) is not None
-    ]
-
-
-def build_triage_brief(
-    window: AnomalyWindow,
-    assessment: LLMIncidentAssessment,
-    sanitizer: LogSanitizer,
-    incident_id: str = "SOC-001",
-    escalate_threshold: int | None = None,
-) -> TriageBrief:
-    """Deterministically resolve tokens, self-heal LLM action/token mismatches, and build TriageBrief."""
-    action: AllowedAction = assessment.recommended_action
-    chosen_token = assessment.target_token
-    resolved_target = "NONE"
-
-    # Optional policy escalation: only override MONITOR_ONLY to BLOCK_IP when escalate_threshold is configured
-    if (
-        action == "MONITOR_ONLY"
-        and escalate_threshold is not None
-        and assessment.severity_score >= escalate_threshold
-    ):
-        action = "BLOCK_IP"
-        chosen_token = window.offending_ip_token
-
-    if action == "MONITOR_ONLY":
-        chosen_token = "NONE"
-        resolved_target = "NONE"
-
-    elif action in ("BLOCK_IP", "RATE_LIMIT_SSH"):
-        # An IP block/rate-limit may only ever target the window's offending source, never the
-        # victim (target_host_token) the LLM might name by swapping source and destination.
-        chosen_token = window.offending_ip_token
-        if _ip_block_unsafe(window):
-            action = "MONITOR_ONLY"
-            chosen_token = "NONE"
-            resolved_target = "NONE"
-        else:
-            candidate_ip = sanitizer.resolve_token(chosen_token) or ""
-            if _is_blockable_ipv4(candidate_ip):
-                resolved_target = candidate_ip
-            else:
-                # When offending_ip_token is [UNKNOWN_SESSION_IP] or resolves to an un-blockable
-                # address (e.g. loopback 127.0.0.1, link-local, or IPv6), prefer locking a valid
-                # non-root user if available, otherwise fall back to passive monitoring.
-                clean_users = _lockable_user_tokens(window, sanitizer)
-                if clean_users:
-                    action = "LOCK_USER"
-                    chosen_token = clean_users[0]
-                    resolved_target = sanitizer.resolve_token(chosen_token) or ""
-                else:
-                    action = "MONITOR_ONLY"
-                    chosen_token = "NONE"
-                    resolved_target = "NONE"
-
-    elif action == "LOCK_USER":
-        clean_users = _lockable_user_tokens(window, sanitizer)
-        if chosen_token in clean_users:
-            resolved_target = sanitizer.resolve_token(chosen_token) or ""
-        elif clean_users:
-            chosen_token = clean_users[0]
-            resolved_target = sanitizer.resolve_token(chosen_token) or ""
-        else:
-            candidate_ip = sanitizer.resolve_token(window.offending_ip_token) or ""
-            if not _ip_block_unsafe(window) and _is_blockable_ipv4(candidate_ip):
-                action = "BLOCK_IP"
-                chosen_token = window.offending_ip_token
-                resolved_target = candidate_ip
-            else:
-                action = "MONITOR_ONLY"
-                chosen_token = "NONE"
-                resolved_target = "NONE"
-
-    remediation_cmd = build_ufw_remediation(action, resolved_target, incident_id=incident_id)
-
-    mitre_meta = MITRE_CATALOG[assessment.mitre_attack_id]
-    summary = assessment.attack_summary.strip()
-    if window.log_injection_detected and "[ALERT: OWASP LLM01" not in summary:
-        prefix = "[ALERT: OWASP LLM01 Log-Injection Payload Neutralized] "
-        combined = f"{prefix}{summary}"
-        summary = combined if len(combined) <= 400 else combined[:397] + "..."
-
-    return TriageBrief(
-        incident_id=incident_id,
-        attack_summary=summary,
-        mitre_attack_id=assessment.mitre_attack_id,
-        mitre_name=mitre_meta["name"],
-        mitre_tactic=mitre_meta["tactic"],
-        mitre_url=mitre_meta["url"],
-        severity_score=assessment.severity_score,
-        confidence=assessment.confidence,
-        recommended_action=action,
-        target_token=chosen_token,
-        resolved_target=resolved_target,
-        event_count=window.event_count,
-        log_injection_alert=window.log_injection_detected,
-        ufw_remediation_command=remediation_cmd,
-    )
-
-
-DEGRADED_SUMMARY_PREFIX = "[DEGRADED: LOCAL LLM INFERENCE UNAVAILABLE]"
-DEGRADED_SUMMARY_MAX_CHARS = 400
-
-
 class TriageClient(Protocol):
     """Minimal inference contract the orchestrator depends on (LocalLLMClient or a test fake)."""
 
@@ -211,72 +58,6 @@ class TriageClient(Protocol):
         window: AnomalyWindow,
         correction_hint: str | None = None,
     ) -> LLMIncidentAssessment: ...
-
-
-# Deterministic fallback classification, used only when local inference fails. The mapping
-# mirrors the guidance in build_soc_system_prompt() and is derived purely from parser event
-# indicators, so a degraded brief is still reviewable instead of blocking the whole batch.
-_FALLBACK_INDICATOR_RULES: tuple[tuple[tuple[str, ...], AllowedMitreID, int], ...] = (
-    (("SUDO_UNAUTHORIZED_USER", "SUDO_INCORRECT_PASSWORD", "SUDO_PAM_AUTH_FAILURE"), "T1548.003", 8),
-    (("NETWORK_SNIFFING_TOOL_OR_PROMISC",), "T1040", 8),
-    (("SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT",), "T1078.003", 8),
-)
-
-_SSH_FAILURE_EVENTS = ("SSH_FAILED_INVALID_USER", "SSH_FAILED_PASSWORD", "SSH_INVALID_USER")
-
-
-def build_degraded_assessment(window: AnomalyWindow, error: str) -> LLMIncidentAssessment:
-    """Classify a window deterministically when local inference is unavailable.
-
-    Never invents an attribution: the technique is selected from parser event indicators using
-    the same rules the system prompt gives the model, confidence is pinned to "Low", and the
-    action is MONITOR_ONLY so a failed inference can never trigger containment.
-    """
-    mitre_id: AllowedMitreID = "T1078"
-    severity = 5
-    for indicators, candidate_id, candidate_severity in _FALLBACK_INDICATOR_RULES:
-        if any(window.event_breakdown.get(name) for name in indicators):
-            mitre_id, severity = candidate_id, candidate_severity
-            break
-    else:
-        ssh_failures = sum(window.event_breakdown.get(name, 0) for name in _SSH_FAILURE_EVENTS)
-        distinct_users = sum(
-            1
-            for token in window.target_user_tokens
-            if token.startswith(("[USER_", "[SUSPICIOUS_USER_PAYLOAD_"))
-        )
-        if _is_syn_port_scan(window):
-            mitre_id, severity = "T1046", 6
-        elif window.event_breakdown.get("WEB_PROTOCOL_C2_FLOW"):
-            mitre_id, severity = "T1071.001", 6
-        elif ssh_failures:
-            mitre_id = "T1110.003" if distinct_users > 1 else "T1110.001"
-            severity = 7
-        elif window.event_breakdown.get("SSH_ACCEPTED_LOGIN"):
-            mitre_id, severity = "T1078", 6
-        elif window.source_type == "pcap_flow" and (
-            window.event_breakdown.get("TCP_FLOW_PACKET")
-            or window.event_breakdown.get("TCP_SYN_SCAN_PROBE")
-        ):
-            mitre_id, severity = "T1046", 5
-
-    breakdown = ", ".join(f"{name}={count}" for name, count in sorted(window.event_breakdown.items()))
-    summary = (
-        f"{DEGRADED_SUMMARY_PREFIX} {window.event_count} correlated {window.source_type} events "
-        f"({breakdown}) classified by deterministic fallback rules because local inference failed "
-        f"({error[:100]}). Manual Tier-2 validation required."
-    )
-    if len(summary) > DEGRADED_SUMMARY_MAX_CHARS:
-        summary = summary[: DEGRADED_SUMMARY_MAX_CHARS - 3] + "..."
-
-    return LLMIncidentAssessment(
-        attack_summary=summary,
-        mitre_attack_id=mitre_id,
-        severity_score=severity,
-        confidence="Low",
-        recommended_action="MONITOR_ONLY",
-        target_token="NONE",
-    )
 
 
 def assess_window(
@@ -449,7 +230,7 @@ def format_markdown_report(
         if brief.recommended_action == "LOCK_USER":
             lines.extend(
                 [
-                    f"> **SSH Public-Key & Session Caveat (`LOCK_USER`):** `sudo usermod -L {safe_resolved_target}` only locks the `/etc/shadow` password hash (`!` prefix) and does **not** block SSH public-key authentication (`~/.ssh/authorized_keys`) or terminate active TTY sessions. To fully contain key-authenticated accounts, pair with `sudo chage -E 0 {safe_resolved_target}`, revoke/comment `~/.ssh/authorized_keys`, and terminate active sessions (`sudo loginctl terminate-user {safe_resolved_target}`).",
+                    format_lock_user_caveat(_escape_md_cell(brief.resolved_target)),
                     "",
                 ]
             )
@@ -508,7 +289,7 @@ def render_rich_brief(brief: TriageBrief, out_console: Console = console) -> Non
     if brief.recommended_action == "LOCK_USER":
         table.add_row(
             "LOCK_USER Caveat",
-            f"[yellow]usermod -L locks password hash only; pair with 'sudo chage -E 0 {escape(brief.resolved_target)}' & revoke ~/.ssh/authorized_keys to block SSH key logins.[/yellow]",
+            format_lock_user_caveat(escape(brief.resolved_target), compact=True),
         )
     out_console.print(table)
 
@@ -616,18 +397,12 @@ def run_pipeline(
 
         # Store tokenized telemetry in audit_events (SI-12) alongside tokenized containment command;
         # post-incident resolution is supported via the companion token_vault table (AU-3)
-        if brief.recommended_action == "BLOCK_IP":
-            tokenized_cmd = (
-                f"sudo ufw insert 1 deny from {brief.target_token} to any comment '{brief.incident_id}'"
-            )
-        elif brief.recommended_action == "RATE_LIMIT_SSH":
-            tokenized_cmd = (
-                f"sudo ufw limit from {brief.target_token} to any port 22 proto tcp comment '{brief.incident_id}'"
-            )
-        elif brief.recommended_action == "LOCK_USER":
-            tokenized_cmd = f"sudo usermod -L {brief.target_token}"
-        else:
-            tokenized_cmd = brief.ufw_remediation_command
+        tokenized_cmd = build_remediation(
+            brief.recommended_action,
+            brief.resolved_target,
+            incident_id=brief.incident_id,
+            target_token=brief.target_token,
+        ).tokenized_command
 
         tokenized_audit_details = {
             "incident_id": brief.incident_id,

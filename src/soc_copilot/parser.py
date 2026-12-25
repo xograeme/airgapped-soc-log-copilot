@@ -12,6 +12,20 @@ import warnings
 
 from soc_copilot.core.sanitizer import IPV4_RE, LogSanitizer, contains_prompt_injection
 from soc_copilot.models import AnomalyWindow
+from soc_copilot.policy import (
+    EVENT_NETWORK_SNIFFING_TOOL_OR_PROMISC,
+    EVENT_SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT,
+    EVENT_SSH_ACCEPTED_LOGIN,
+    EVENT_SSH_FAILED_INVALID_USER,
+    EVENT_SSH_FAILED_PASSWORD,
+    EVENT_SSH_INVALID_USER,
+    EVENT_SUDO_INCORRECT_PASSWORD,
+    EVENT_SUDO_PAM_AUTH_FAILURE,
+    EVENT_SUDO_UNAUTHORIZED_USER,
+    EVENT_TCP_FLOW_PACKET,
+    EVENT_TCP_SYN_SCAN_PROBE,
+    EVENT_WEB_PROTOCOL_C2_FLOW,
+)
 
 MAX_LINE_LENGTH = 300
 MAX_PARSE_LINE_LENGTH = 4096
@@ -151,36 +165,36 @@ def parse_auth_log(
             is_kernel_promisc = False
 
             if m := SSH_FAILED_INVALID_RE.search(parse_line):
-                event_type = "SSH_FAILED_INVALID_USER"
+                event_type = EVENT_SSH_FAILED_INVALID_USER
                 username, src_ip = m.group(1), m.group(2)
             elif m := SSH_FAILED_VALID_RE.search(parse_line):
-                event_type = "SSH_FAILED_PASSWORD"
+                event_type = EVENT_SSH_FAILED_PASSWORD
                 username, src_ip = m.group(1), m.group(2)
             elif m := SSH_INVALID_USER_STANDALONE_RE.search(parse_line):
-                event_type = "SSH_INVALID_USER"
+                event_type = EVENT_SSH_INVALID_USER
                 username, src_ip = m.group(1), m.group(2)
             elif m := SSH_ACCEPTED_RE.search(parse_line):
                 username, src_ip = m.group(1), m.group(2)
                 event_type = (
-                    "SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT"
+                    EVENT_SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT
                     if username.lower() in LOCAL_SYSTEM_ACCOUNTS
-                    else "SSH_ACCEPTED_LOGIN"
+                    else EVENT_SSH_ACCEPTED_LOGIN
                 )
                 if _is_valid_ipv4(src_ip):
                     user_session_ip[(raw_host, username)] = src_ip
                     host_last_session_ip[raw_host] = src_ip
             elif m := SUDO_NOT_SUDOERS_RE.search(parse_line):
-                event_type = "SUDO_UNAUTHORIZED_USER"
+                event_type = EVENT_SUDO_UNAUTHORIZED_USER
                 username = m.group(1)
                 src_ip = user_session_ip.get((raw_host, username), UNKNOWN_SESSION_IP)
                 is_sudo_event = True
             elif m := SUDO_INCORRECT_PW_RE.search(parse_line):
-                event_type = "SUDO_INCORRECT_PASSWORD"
+                event_type = EVENT_SUDO_INCORRECT_PASSWORD
                 username = m.group(1)
                 src_ip = user_session_ip.get((raw_host, username), UNKNOWN_SESSION_IP)
                 is_sudo_event = True
             elif m := SUDO_PAM_FAIL_RE.search(parse_line):
-                event_type = "SUDO_PAM_AUTH_FAILURE"
+                event_type = EVENT_SUDO_PAM_AUTH_FAILURE
                 username = m.group(1)
                 rhost = m.group(2).strip()
                 if _is_valid_ipv4(rhost):
@@ -191,7 +205,7 @@ def parse_auth_log(
                     src_ip = user_session_ip.get((raw_host, username), UNKNOWN_SESSION_IP)
                 is_sudo_event = True
             elif m := SNIFFING_LOG_RE.search(parse_line):
-                event_type = "NETWORK_SNIFFING_TOOL_OR_PROMISC"
+                event_type = EVENT_NETWORK_SNIFFING_TOOL_OR_PROMISC
                 sudo_user = m.group(1)
                 if sudo_user:
                     username = sudo_user
@@ -440,11 +454,11 @@ def _parse_tsv_lines(
         is_syn = syn_str in SYN_TRUE_VALUES
         is_ack = ack_str in ACK_TRUE_VALUES
         if is_syn and not is_ack:
-            event_type = "TCP_SYN_SCAN_PROBE"
+            event_type = EVENT_TCP_SYN_SCAN_PROBE
         elif not is_syn and is_ack and dst_port in WEB_C2_PORTS:
-            event_type = "WEB_PROTOCOL_C2_FLOW"
+            event_type = EVENT_WEB_PROTOCOL_C2_FLOW
         else:
-            event_type = "TCP_FLOW_PACKET"
+            event_type = EVENT_TCP_FLOW_PACKET
 
         src_token = sanitizer.sanitize_ip(src_ip)
         dst_token = sanitizer.sanitize_ip(dst_ip)

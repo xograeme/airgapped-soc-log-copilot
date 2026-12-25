@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from soc_copilot.core.config import AppConfig
 from soc_copilot.models import MITRE_CATALOG, AnomalyWindow, LLMIncidentAssessment
+from soc_copilot.policy import format_prompt_mapping_guidance
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -204,14 +205,7 @@ def build_soc_system_prompt() -> str:
         "2. Select 'mitre_attack_id' ONLY from this verified allowlist:\n"
         f"{catalog_block}\n"
         "3. Mapping guidance:\n"
-        "   - If event_breakdown contains SUDO_UNAUTHORIZED_USER, SUDO_INCORRECT_PASSWORD, or SUDO_PAM_AUTH_FAILURE -> ALWAYS select T1548.003 (recommended_action: LOCK_USER)\n"
-        "   - SSH brute-force against 1 username -> T1110.001 (recommended_action: BLOCK_IP or RATE_LIMIT_SSH)\n"
-        "   - SSH brute-force across multiple usernames -> T1110.003 (recommended_action: BLOCK_IP)\n"
-        "   - Successful login after brute-force failures (when no SUDO_* failures exist) -> T1078 or T1110.003 (recommended_action: BLOCK_IP)\n"
-        "   - SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT (root/system account login) -> T1078.003 (recommended_action: BLOCK_IP)\n"
-        "   - Multi-port TCP SYN scan (TCP_SYN_SCAN_PROBE) -> T1046 (recommended_action: BLOCK_IP)\n"
-        "   - NETWORK_SNIFFING_TOOL_OR_PROMISC (tcpdump/tshark/promiscuous mode) -> T1040 (recommended_action: LOCK_USER or BLOCK_IP)\n"
-        "   - WEB_PROTOCOL_C2_FLOW (high-volume web port 80/443/8080/8443 flow) -> T1071.001 (recommended_action: MONITOR_ONLY)\n"
+        f"{format_prompt_mapping_guidance()}\n"
         "4. TARGET_TOKEN RULES:\n"
         "   - If recommended_action is BLOCK_IP or RATE_LIMIT_SSH: target_token MUST be offending_ip_token (e.g., [EXTERNAL_IP_1] or [INTERNAL_HOST_1]).\n"
         "   - If recommended_action is LOCK_USER (or if offending_ip_token is [UNKNOWN_SESSION_IP]): target_token MUST be a valid [USER_N] token from target_user_tokens.\n"
