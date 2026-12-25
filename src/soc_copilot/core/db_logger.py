@@ -26,6 +26,15 @@ _AU9_TRIGGERS: tuple[tuple[str, str, str], ...] = (
     ("prevent_token_vault_update", "token_vault", "UPDATE"),
     ("prevent_token_vault_delete", "token_vault", "DELETE"),
 )
+_RO_FALLBACK_ERROR_MARKERS: tuple[str, ...] = (
+    "unable to open database file",
+    "readonly",
+    "read-only",
+    "unable to open shared memory",
+    "shared memory",
+    "shm",
+    "disk i/o error",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -795,7 +804,9 @@ class AuditLogger:
                 reason=f"Audit database not found: {path}",
             )
         try:
-            base_uri = path.resolve().as_uri()
+            resolved_path = path.resolve()
+            base_uri = resolved_path.as_uri()
+            wal_path = Path(f"{resolved_path}-wal")
             try:
                 with closing(
                     sqlite3.connect(f"{base_uri}?mode=ro", uri=True, timeout=5.0)
@@ -806,7 +817,13 @@ class AuditLogger:
                         allow_legacy_unhashed=allow_legacy_unhashed,
                     )
             except sqlite3.OperationalError as ro_exc:
-                wal_path = Path(f"{path}-wal")
+                error_text = str(ro_exc).lower()
+                if not any(marker in error_text for marker in _RO_FALLBACK_ERROR_MARKERS):
+                    return AuditVerificationResult(
+                        ok=False,
+                        row_count=0,
+                        reason=f"Audit database verification error: {ro_exc}",
+                    )
                 if wal_path.exists() and wal_path.stat().st_size > 0:
                     return AuditVerificationResult(
                         ok=False,

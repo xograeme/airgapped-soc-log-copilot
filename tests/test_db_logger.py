@@ -739,3 +739,70 @@ def test_verify_database_readonly_shm_fallback_and_nonempty_wal_fail_closed(
     assert blocked.ok is False
     assert "uncheckpointed -wal" in blocked.reason
     assert not any("immutable=1" in uri for uri in attempted_uris)
+
+
+def test_verify_database_schema_error_does_not_retry_immutable_or_append_wal_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target_db = tmp_path / "real_audit.db"
+    with closing(sqlite3.connect(target_db)) as conn, conn:
+        conn.execute("CREATE TABLE audit_events (id INTEGER PRIMARY KEY)")
+        conn.execute(
+            "CREATE TABLE token_vault (run_id TEXT, token TEXT, real_value TEXT, updated_at TEXT)"
+        )
+        for trigger_sql in (
+            "CREATE TRIGGER prevent_audit_events_update BEFORE UPDATE ON audit_events "
+            "BEGIN SELECT RAISE(ABORT, 'AU-9 violation'); END;",
+            "CREATE TRIGGER prevent_audit_events_delete BEFORE DELETE ON audit_events "
+            "BEGIN SELECT RAISE(ABORT, 'AU-9 violation'); END;",
+            "CREATE TRIGGER prevent_token_vault_update BEFORE UPDATE ON token_vault "
+            "BEGIN SELECT RAISE(ABORT, 'AU-9 violation'); END;",
+            "CREATE TRIGGER prevent_token_vault_delete BEFORE DELETE ON token_vault "
+            "BEGIN SELECT RAISE(ABORT, 'AU-9 violation'); END;",
+        ):
+            conn.execute(trigger_sql)
+
+    Path(f"{target_db}-wal").write_bytes(b"uncheckpointed")
+    link_path = tmp_path / "link_audit.db"
+    link_path.write_bytes(target_db.read_bytes())
+    assert not Path(f"{link_path}-wal").exists()
+
+    real_resolve = Path.resolve
+
+    def fake_resolve(self: Path, *args: object, **kwargs: object) -> Path:
+        if self == link_path:
+            return target_db
+        return real_resolve(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+
+    real_connect = sqlite3.connect
+    attempted_uris: list[str] = []
+
+    def spy_connect(database: str, *args: object, **kwargs: object) -> sqlite3.Connection:
+        attempted_uris.append(database)
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr("soc_copilot.core.db_logger.sqlite3.connect", spy_connect)
+
+    res = AuditLogger.verify_database(link_path)
+    assert res.ok is False
+    assert "no such column" in res.reason
+    assert "uncheckpointed -wal" not in res.reason
+    assert any("?mode=ro" in uri for uri in attempted_uris)
+    assert not any("immutable=1" in uri for uri in attempted_uris)
+
+    # Also prove resolved_path (not link_path) is checked for non-empty -wal on open/shm failure
+    attempted_uris.clear()
+
+    def failing_ro_connect(database: str, *args: object, **kwargs: object) -> sqlite3.Connection:
+        attempted_uris.append(database)
+        if "?mode=ro" in database and "immutable=1" not in database:
+            raise sqlite3.OperationalError("unable to open database file")
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr("soc_copilot.core.db_logger.sqlite3.connect", failing_ro_connect)
+    res_symlink = AuditLogger.verify_database(link_path)
+    assert res_symlink.ok is False
+    assert "uncheckpointed -wal" in res_symlink.reason
+    assert not any("immutable=1" in uri for uri in attempted_uris)
