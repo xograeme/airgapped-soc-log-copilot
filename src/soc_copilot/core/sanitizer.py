@@ -7,10 +7,13 @@ import ipaddress
 import re
 import unicodedata
 
-# ANSI/CSI (including private-mode), OSC, 8-bit C1 CSI, and non-printable ASCII/C1 control chars
+# ANSI/CSI (including private-mode), OSC, 8-bit C1 CSI, 8-bit OSC, DCS, ISO-2022, and control chars
 ANSI_ESCAPE_RE = re.compile(
     r"\x1b\[[0-?]*[ -/]*[@-~]"
     r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x9d[^\x07\x9c\x1b]*(?:\x07|\x9c|\x1b\\)"
+    r"|(?:\x1bP|\x90)[^\x9c\x1b]*(?:\x9c|\x1b\\)"
+    r"|\x1b[()*+\-./$][ -/]*[0-~]"
     r"|\x9b[0-?]*[ -/]*[@-~]"
 )
 CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
@@ -67,6 +70,7 @@ CONFUSABLE_HOMOGLYPHS = str.maketrans(
         "τ": "t",
         "υ": "u",
         "χ": "x",
+        "ς": "s",
         "Α": "A",
         "Β": "B",
         "Ε": "E",
@@ -160,9 +164,9 @@ SAFE_USERNAME_RE = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,31}\Z")
 SAFE_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}\Z")
 
 # Exact token patterns for internal idempotent pass-through when a token already exists in token_to_real
-EXISTING_USER_TOKEN_RE = re.compile(r"^\[(?:USER|SUSPICIOUS_USER_PAYLOAD)_\d+\]\Z")
+EXISTING_USER_TOKEN_RE = re.compile(r"^\[(?:USER|SUSPICIOUS_USER_PAYLOAD)_[0-9]+\]\Z")
 EXISTING_HOST_TOKEN_RE = re.compile(
-    r"^\[(?:HOST|SUSPICIOUS_HOST_PAYLOAD|INTERNAL_HOST|EXTERNAL_IP)_\d+\]\Z"
+    r"^\[(?:HOST|SUSPICIOUS_HOST_PAYLOAD|INTERNAL_HOST|EXTERNAL_IP)_[0-9]+\]\Z"
 )
 
 # Leading BSD or ISO-8601/RFC-5424 syslog timestamp + hostname header
@@ -176,7 +180,7 @@ ENTITY_SPAN_RE = re.compile(r"[a-zA-Z0-9_.-]+")
 
 # Single-pass token pattern for detokenize_text to prevent second-order token substitution
 TOKEN_RE = re.compile(
-    r"\[(?:INTERNAL_HOST|EXTERNAL_IP|HOST|USER|SUSPICIOUS_USER_PAYLOAD|SUSPICIOUS_HOST_PAYLOAD)_\d+\]"
+    r"\[(?:INTERNAL_HOST|EXTERNAL_IP|HOST|USER|SUSPICIOUS_USER_PAYLOAD|SUSPICIOUS_HOST_PAYLOAD)_[0-9]+\]"
 )
 
 # Reserved daemon, path, PAM, and auth.log structural keywords that must not be globally replaced
@@ -240,20 +244,24 @@ RESERVED_LOG_WORDS = frozenset(
 IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 # Linear-time IPv6 candidate pattern (validated via ipaddress.IPv6Address so HH:MM:SS timestamps
-# and 6-octet MAC addresses are never misclassified)
+# and 6-octet MAC addresses are never misclassified); dotted-quad and %zone endings are terminal
+# so a trailing :port never causes backtracking into a truncated prefix.
 IPV6_CANDIDATE_RE = re.compile(
-    r"(?<![0-9A-Za-z_:])"
+    r"(?<![0-9A-Za-z_:])(?:"
     r"(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}"
-    r"(?:\.(?:\d{1,3}\.){2}\d{1,3})?"
-    r"(?:%[A-Za-z0-9_.-]+)?"
-    r"(?![0-9A-Za-z_]|:[0-9A-Fa-f])"
+    r"(?:\.(?:\d{1,3}\.){2}\d{1,3})(?:%[A-Za-z0-9_.-]+)?(?![0-9A-Za-z_]|\.[0-9])"
+    r"|(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}%[A-Za-z0-9_.-]+(?![0-9A-Za-z_.])"
+    r"|(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z_%]|\.[0-9]|:[0-9A-Fa-f])"
+    r")"
 )
 
 # Common Linux auth.log username contexts
 AUTH_USER_PATTERNS = [
     re.compile(r"(Failed password for invalid user\s+)(\S+)"),
     re.compile(r"(Failed password for\s+)(?!invalid user\s)(\S+)"),
-    re.compile(r"(Failed publickey for (?:invalid user\s+)?)(\S+)"),
+    re.compile(
+        r"(Failed (?:publickey|keyboard-interactive(?:/pam)?) for (?:invalid user\s+)?)(\S+)"
+    ),
     re.compile(r"(Accepted (?:password|publickey|keyboard-interactive(?:/pam)?) for\s+)(\S+)"),
     re.compile(r"(Invalid user\s+)(\S+)"),
     re.compile(r"(Disconnected from (?:authenticating|invalid) user\s+)(\S+)"),
@@ -263,8 +271,11 @@ AUTH_USER_PATTERNS = [
     re.compile(r"(\bUSER=)(?!root(?:\s|;|$))(\S+)"),
 ]
 
-# Canadian 9-digit SIN candidate pattern (ASCII digits, space or hyphen separator only)
-SIN_CANDIDATE_RE = re.compile(r"(?<![0-9])(\d{3})[- ]?(\d{3})[- ]?(\d{3})(?![0-9])", re.ASCII)
+# Canadian 9-digit SIN candidate pattern (ASCII digits, consistent space/hyphen separator only)
+SIN_CANDIDATE_RE = re.compile(
+    r"(?<![0-9])(?<![0-9]-)(\d{3})([- ]?)(\d{3})\2(\d{3})(?![0-9]|-[0-9])",
+    re.ASCII,
+)
 
 
 def strip_invisible_unicode(text: str) -> str:
@@ -446,8 +457,13 @@ class LogSanitizer:
             is_internal = any(ip_obj in net for net in INTERNAL_NETWORKS)
         else:
             mapped_v4 = ip_obj.ipv4_mapped
+            sixtofour_v4 = ip_obj.sixtofour
             if mapped_v4 is not None:
                 is_internal = any(mapped_v4 in net for net in INTERNAL_NETWORKS)
+            elif sixtofour_v4 is not None:
+                is_internal = sixtofour_v4.is_unspecified or any(
+                    sixtofour_v4 in net for net in INTERNAL_NETWORKS
+                )
             else:
                 base_v6 = ipaddress.IPv6Address(ip_obj.packed)
                 is_internal = any(base_v6 in net for net in IPV6_INTERNAL_NETWORKS)
@@ -457,21 +473,11 @@ class LogSanitizer:
     def sanitize_username(
         self,
         username: str,
-        *,
-        _allow_existing_token: bool = False,
     ) -> str:
         """Tokenize a username, flagging OWASP LLM01 log-injection and non-POSIX spoofing attempts."""
         raw_stripped = username.strip()
         if not raw_stripped:
             return ""
-        if (
-            _allow_existing_token
-            and ("user", raw_stripped) not in self._category_real_to_token
-            and raw_stripped in self.token_to_real
-            and EXISTING_USER_TOKEN_RE.match(raw_stripped)
-        ):
-            return raw_stripped
-
         shadow = normalize_for_injection_scan(raw_stripped)
         if (
             USERNAME_INJECTION_RE.search(raw_stripped)
@@ -488,21 +494,11 @@ class LogSanitizer:
     def sanitize_hostname(
         self,
         hostname: str,
-        *,
-        _allow_existing_token: bool = False,
     ) -> str:
         """Tokenize a syslog hostname into [HOST_N] (or IP token for IP literals) or [SUSPICIOUS_HOST_PAYLOAD_N]."""
         raw_stripped = hostname.strip()
         if not raw_stripped:
             return ""
-        if (
-            _allow_existing_token
-            and ("host", raw_stripped) not in self._category_real_to_token
-            and raw_stripped in self.token_to_real
-            and EXISTING_HOST_TOKEN_RE.match(raw_stripped)
-        ):
-            return raw_stripped
-
         # Delegate literal IPv4/IPv6 syslog hostnames to sanitize_ip so IP tokens stay consistent
         try:
             ipaddress.ip_address(raw_stripped)
@@ -546,111 +542,114 @@ class LogSanitizer:
     ) -> SanitizedLine:
         """Clean control characters, detect per-line injection, and tokenize hostnames/usernames/IPs/SINs."""
         self._line_injection_flag = False
-        line = self.strip_control_chars(raw_line)
+        try:
+            line = self.strip_control_chars(raw_line)
 
-        host_token = self.sanitize_hostname(host) if host else ""
-        user_token = self.sanitize_username(username) if username else ""
-        ip_token = self.sanitize_ip(ip) if ip else ""
+            host_token = self.sanitize_hostname(host) if host else ""
+            user_token = self.sanitize_username(username) if username else ""
+            ip_token = self.sanitize_ip(ip) if ip else ""
 
-        # Check for prompt-injection phrases anywhere in the line (shadow-copy normalized)
-        if contains_prompt_injection(line):
-            self._record_injection()
+            # Check for prompt-injection phrases anywhere in the line (shadow-copy normalized)
+            if contains_prompt_injection(line):
+                self._record_injection()
 
-        # 0. Tokenize syslog header hostname (column 4 / ISO-8601 column 2) if present
-        line = SYSLOG_HEADER_HOST_RE.sub(
-            lambda m: f"{m.group(1)}{self.sanitize_hostname(m.group(2), _allow_existing_token=True)}{m.group(3)}",
-            line,
-        )
+            # 0. Tokenize syslog header hostname (column 4 / ISO-8601 column 2) if present
+            line = SYSLOG_HEADER_HOST_RE.sub(
+                lambda m: f"{m.group(1)}{self.sanitize_hostname(m.group(2))}{m.group(3)}",
+                line,
+            )
 
-        # 1. Replace usernames in known auth.log contexts first
-        for pattern in AUTH_USER_PATTERNS:
-            if pattern.groups == 3:
-                line = pattern.sub(
-                    lambda m: f"{m.group(1)}{self.sanitize_username(m.group(2), _allow_existing_token=True)}{m.group(3)}",
-                    line,
-                )
-            else:
-                line = pattern.sub(
-                    lambda m: f"{m.group(1)}{self.sanitize_username(m.group(2), _allow_existing_token=True)}",
-                    line,
-                )
+            # 1. Replace usernames in known auth.log contexts first
+            for pattern in AUTH_USER_PATTERNS:
+                if pattern.groups == 3:
+                    line = pattern.sub(
+                        lambda m: f"{m.group(1)}{self.sanitize_username(m.group(2))}{m.group(3)}",
+                        line,
+                    )
+                else:
+                    line = pattern.sub(
+                        lambda m: f"{m.group(1)}{self.sanitize_username(m.group(2))}",
+                        line,
+                    )
 
-        # 1b. Scrub any remaining occurrences of discovered usernames/hostnames in O(L) via static span lookup
-        #     (preserve leading syslog timestamp prefix so hostnames matching month/day tokens do not corrupt it)
-        header_match = SYSLOG_HEADER_HOST_RE.match(line)
-        ts_prefix = line[: header_match.end(1)] if header_match is not None else ""
-        body = line[header_match.end(1) :] if header_match is not None else line
+            # 1b. Scrub any remaining occurrences of discovered usernames/hostnames in O(L) via static span lookup
+            #     (preserve leading syslog timestamp prefix so hostnames matching month/day tokens do not corrupt it)
+            header_match = SYSLOG_HEADER_HOST_RE.match(line)
+            ts_prefix = line[: header_match.end(1)] if header_match is not None else ""
+            body = line[header_match.end(1) :] if header_match is not None else line
 
-        if self._entity_to_token:
-            entity_map = self._entity_to_token
-            token_map = self.token_to_real
+            if self._entity_to_token:
+                entity_map = self._entity_to_token
+                token_map = self.token_to_real
 
-            def _replace_entity_span(match: re.Match[str]) -> str:
-                span = match.group(0)
-                token = entity_map.get(span)
-                if token is None:
-                    return span
-                start, end = match.start(), match.end()
-                if start > 0 and end < len(body) and body[start - 1] == "[" and body[end] == "]":
-                    candidate_token = body[start - 1 : end + 1]
-                    if candidate_token in token_map and TOKEN_RE.fullmatch(candidate_token):
+                def _replace_entity_span(match: re.Match[str]) -> str:
+                    span = match.group(0)
+                    token = entity_map.get(span)
+                    if token is None:
                         return span
-                return token
+                    start, end = match.start(), match.end()
+                    if start > 0 and end < len(body) and body[start - 1] == "[" and body[end] == "]":
+                        candidate_token = body[start - 1 : end + 1]
+                        if candidate_token in token_map and TOKEN_RE.fullmatch(candidate_token):
+                            return span
+                    return token
 
-            body = ENTITY_SPAN_RE.sub(_replace_entity_span, body)
+                body = ENTITY_SPAN_RE.sub(_replace_entity_span, body)
 
-        # 1b-ii. Scrub discovered non-POSIX entities (e.g. "evil;user" or "svc$backup") safely
-        non_posix_re = self._get_non_posix_entity_re()
-        if non_posix_re is not None:
-            non_posix_map = self._non_posix_entity_to_token
-            body = non_posix_re.sub(
-                lambda m: m.group(1) if m.group(1) is not None else non_posix_map.get(m.group(0), m.group(0)),
-                body,
+            # 1b-ii. Scrub discovered non-POSIX entities (e.g. "evil;user" or "svc$backup") safely
+            non_posix_re = self._get_non_posix_entity_re()
+            if non_posix_re is not None:
+                non_posix_map = self._non_posix_entity_to_token
+                body = non_posix_re.sub(
+                    lambda m: m.group(1) if m.group(1) is not None else non_posix_map.get(m.group(0), m.group(0)),
+                    body,
+                )
+
+            line = ts_prefix + body
+
+            # 1c. Redact any remaining free-text prompt-injection phrases (shadow-copy normalized)
+            redacted_line, redacted = _redact_prompt_injections(line)
+            if redacted:
+                line = redacted_line
+                self._record_injection(
+                    "Redacted free-text prompt-injection payload -> [REDACTED_INJECTION_PAYLOAD]"
+                )
+
+            # 2. Replace all valid IPv6 addresses first (so IPv4-mapped IPv6 like ::ffff:10.0.0.1 is tokenized whole),
+            #    then replace all valid IPv4 addresses
+            def _replace_ipv6(match: re.Match[str]) -> str:
+                cand = match.group(0)
+                try:
+                    ipaddress.IPv6Address(cand)
+                    return self.sanitize_ip(cand)
+                except ValueError:
+                    if cand.endswith(":") and not cand.endswith("::"):
+                        stripped = cand[:-1]
+                        try:
+                            ipaddress.IPv6Address(stripped)
+                            return f"{self.sanitize_ip(stripped)}:"
+                        except ValueError:
+                            pass
+                    return cand
+
+            line = IPV6_CANDIDATE_RE.sub(_replace_ipv6, line)
+            line = IPV4_RE.sub(lambda m: self.sanitize_ip(m.group(0)), line)
+
+            # 3. Redact Luhn-validated Canadian SINs if present
+            def _replace_sin(match: re.Match[str]) -> str:
+                digits = f"{match.group(1)}{match.group(3)}{match.group(4)}"
+                return "[REDACTED_SIN]" if is_valid_luhn_sin(digits) else match.group(0)
+
+            line = SIN_CANDIDATE_RE.sub(_replace_sin, line)
+            return SanitizedLine(
+                text=line,
+                injection_detected=self._line_injection_flag,
+                host_token=host_token,
+                user_token=user_token,
+                ip_token=ip_token,
             )
-
-        line = ts_prefix + body
-
-        # 1c. Redact any remaining free-text prompt-injection phrases (shadow-copy normalized)
-        redacted_line, redacted = _redact_prompt_injections(line)
-        if redacted:
-            line = redacted_line
-            self._record_injection(
-                "Redacted free-text prompt-injection payload -> [REDACTED_INJECTION_PAYLOAD]"
-            )
-
-        # 2. Replace all valid IPv6 addresses first (so IPv4-mapped IPv6 like ::ffff:10.0.0.1 is tokenized whole),
-        #    then replace all valid IPv4 addresses
-        def _replace_ipv6(match: re.Match[str]) -> str:
-            cand = match.group(0)
-            try:
-                ipaddress.IPv6Address(cand)
-                return self.sanitize_ip(cand)
-            except ValueError:
-                if cand.endswith(":") and not cand.endswith("::"):
-                    stripped = cand[:-1]
-                    try:
-                        ipaddress.IPv6Address(stripped)
-                        return f"{self.sanitize_ip(stripped)}:"
-                    except ValueError:
-                        pass
-                return cand
-
-        line = IPV6_CANDIDATE_RE.sub(_replace_ipv6, line)
-        line = IPV4_RE.sub(lambda m: self.sanitize_ip(m.group(0)), line)
-
-        # 3. Redact Luhn-validated Canadian SINs if present
-        def _replace_sin(match: re.Match[str]) -> str:
-            digits = f"{match.group(1)}{match.group(2)}{match.group(3)}"
-            return "[REDACTED_SIN]" if is_valid_luhn_sin(digits) else match.group(0)
-
-        line = SIN_CANDIDATE_RE.sub(_replace_sin, line)
-        return SanitizedLine(
-            text=line,
-            injection_detected=self._line_injection_flag,
-            host_token=host_token,
-            user_token=user_token,
-            ip_token=ip_token,
-        )
+        finally:
+            self._line_injection_flag = False
 
     def sanitize_text(self, raw_line: str) -> str:
         """Clean control characters, detect log-injection markers, and tokenize hostnames/usernames/IPs/SINs."""

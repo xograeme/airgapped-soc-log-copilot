@@ -26,6 +26,11 @@ class AppConfig:
     escalate_threshold: int | None = None
 
     def __post_init__(self) -> None:
+        if self.ollama_host != self.ollama_host.strip():
+            raise ValueError(
+                f"Air-gap violation: OLLAMA_HOST must not contain leading or trailing "
+                f"whitespace, got '{self.ollama_host}'."
+            )
         if any(ch in self.ollama_host for ch in ("\r", "\n", "\t")):
             raise ValueError(
                 f"Air-gap violation: OLLAMA_HOST must not contain control or tab characters, "
@@ -41,6 +46,7 @@ class AppConfig:
             or parsed.params != ""
             or parsed.query != ""
             or parsed.fragment != ""
+            or parsed.netloc.endswith(":")
             or "?" in self.ollama_host
             or "#" in self.ollama_host
         ):
@@ -62,6 +68,20 @@ class AppConfig:
         if not isinstance(self.ollama_model, str) or not self.ollama_model.strip():
             raise ValueError("Configuration error: OLLAMA_MODEL must be a non-empty string.")
         object.__setattr__(self, "ollama_model", self.ollama_model.strip())
+        for config_name, value in (
+            ("OLLAMA_NUM_CTX", self.ollama_num_ctx),
+            ("ALERT_THRESHOLD", self.alert_threshold),
+            ("LLM_TIMEOUT_SECONDS", self.llm_timeout_seconds),
+        ):
+            if isinstance(value, bool):
+                raise ValueError(
+                    f"{config_name} must be an integer, not a boolean, got {value!r}."
+                )
+        if isinstance(self.escalate_threshold, bool):
+            raise ValueError(
+                "ESCALATE_THRESHOLD must be an integer, not a boolean, "
+                f"got {self.escalate_threshold!r}."
+            )
         if self.ollama_num_ctx < 512 or self.ollama_num_ctx > 32768:
             raise ValueError(
                 f"OLLAMA_NUM_CTX must be between 512 and 32768, got {self.ollama_num_ctx}."
@@ -112,15 +132,9 @@ def load_config(env_path: str | Path | None = None, *, override: bool = False) -
         env_map = {**file_vals, **os.environ}
 
     raw_escalate = (env_map.get("ESCALATE_THRESHOLD") or "").strip()
-    if raw_escalate:
-        try:
-            escalate_val: int | None = int(raw_escalate)
-        except ValueError as exc:
-            raise ValueError(
-                f"Configuration error: ESCALATE_THRESHOLD must be an integer, got '{raw_escalate}'."
-            ) from exc
-    else:
-        escalate_val = None
+    escalate_val = (
+        _parse_int_env("ESCALATE_THRESHOLD", raw_escalate, env_map) if raw_escalate else None
+    )
 
     return AppConfig(
         ollama_host=env_map.get("OLLAMA_HOST") or "http://127.0.0.1:11434",

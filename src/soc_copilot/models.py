@@ -103,7 +103,7 @@ class LLMIncidentAssessment(BaseModel):
     recommended_action: AllowedAction
     target_token: str = Field(
         ...,
-        pattern=r"^(\[EXTERNAL_IP_\d+\]|\[INTERNAL_HOST_\d+\]|\[UNKNOWN_SESSION_IP\]|\[HOST_\d+\]|\[USER_\d+\]|\[SUSPICIOUS_USER_PAYLOAD_\d+\]|\[SUSPICIOUS_HOST_PAYLOAD_\d+\]|NONE)$",
+        pattern=r"^(\[EXTERNAL_IP_[0-9]+\]|\[INTERNAL_HOST_[0-9]+\]|\[UNKNOWN_SESSION_IP\]|\[HOST_[0-9]+\]|\[USER_[0-9]+\]|\[SUSPICIOUS_USER_PAYLOAD_[0-9]+\]|\[SUSPICIOUS_HOST_PAYLOAD_[0-9]+\]|NONE)$",
     )
 
 
@@ -115,7 +115,7 @@ class TriageBrief(LLMIncidentAssessment):
     mitre_tactic: str
     mitre_url: str
     resolved_target: str
-    event_count: int
+    event_count: int = Field(..., ge=1)
     log_injection_alert: bool = False
     degraded_inference: bool = False
     ufw_remediation_command: str

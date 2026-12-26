@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 from typing import Any
 import uuid
@@ -32,8 +33,53 @@ _RO_FALLBACK_ERROR_MARKERS: tuple[str, ...] = (
     "read-only",
     "unable to open shared memory",
     "shared memory",
-    "disk i/o error",
 )
+_TOKEN_VAULT_REQUIRED_COLUMNS = frozenset({"run_id", "token", "real_value", "updated_at"})
+
+
+def _strip_sql_comments(sql: str) -> str:
+    """Strip SQL comments outside quoted literals/identifiers; empty string on unterminated syntax."""
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = sql[i]
+                out.append(c)
+                if c == quote:
+                    if i + 1 < n and sql[i + 1] == quote:
+                        out.append(sql[i + 1])
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            else:
+                return ""
+            continue
+        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            i += 2
+            while i < n and sql[i] != "\n":
+                i += 1
+            out.append(" ")
+            continue
+        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (sql[i] == "*" and sql[i + 1] == "/"):
+                i += 1
+            if i + 1 >= n:
+                return ""
+            i += 2
+            out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,104 +140,108 @@ class AuditLogger:
 
     def init_db(self) -> None:
         """Create the append-only audit_events and run-scoped token_vault tables and AU-9 triggers atomically."""
-        with closing(self._connect(autocommit=True)) as conn:
-            conn.execute("PRAGMA journal_mode = WAL;")
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS audit_events (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        run_id TEXT NOT NULL DEFAULT 'legacy',
-                        timestamp TEXT NOT NULL,
-                        project TEXT NOT NULL,
-                        event_type TEXT NOT NULL,
-                        input_hash TEXT NOT NULL,
-                        canonical_input_json TEXT NOT NULL DEFAULT '',
-                        risk_score INTEGER NOT NULL,
-                        action_taken TEXT NOT NULL,
-                        details_json TEXT NOT NULL,
-                        prev_hash TEXT NOT NULL DEFAULT '',
-                        record_hash TEXT NOT NULL DEFAULT ''
-                    )
-                    """
-                )
-                audit_cols = {
-                    str(r["name"])
-                    for r in conn.execute("PRAGMA table_info(audit_events)").fetchall()
-                }
-                if "run_id" not in audit_cols:
-                    conn.execute(
-                        "ALTER TABLE audit_events ADD COLUMN run_id TEXT NOT NULL DEFAULT 'legacy'"
-                    )
-                if "canonical_input_json" not in audit_cols:
-                    conn.execute(
-                        "ALTER TABLE audit_events ADD COLUMN canonical_input_json TEXT NOT NULL DEFAULT ''"
-                    )
-                if "prev_hash" not in audit_cols:
-                    conn.execute(
-                        "ALTER TABLE audit_events ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''"
-                    )
-                if "record_hash" not in audit_cols:
-                    conn.execute(
-                        "ALTER TABLE audit_events ADD COLUMN record_hash TEXT NOT NULL DEFAULT ''"
-                    )
-
-                vault_cols = {
-                    str(r["name"])
-                    for r in conn.execute("PRAGMA table_info(token_vault)").fetchall()
-                }
-                if vault_cols and "run_id" not in vault_cols:
-                    conn.execute("DROP TRIGGER IF EXISTS prevent_token_vault_update")
-                    conn.execute("DROP TRIGGER IF EXISTS prevent_token_vault_delete")
-                    conn.execute("ALTER TABLE token_vault RENAME TO _token_vault_legacy")
+        try:
+            with closing(self._connect(autocommit=True)) as conn:
+                conn.execute("PRAGMA journal_mode = WAL;")
+                self._restrict_companion_files()
+                conn.execute("BEGIN IMMEDIATE")
+                try:
                     conn.execute(
                         """
-                        CREATE TABLE token_vault (
-                            run_id TEXT NOT NULL,
-                            token TEXT NOT NULL,
-                            real_value TEXT NOT NULL,
-                            updated_at TEXT NOT NULL,
-                            PRIMARY KEY (run_id, token)
+                        CREATE TABLE IF NOT EXISTS audit_events (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            run_id TEXT NOT NULL DEFAULT 'legacy',
+                            timestamp TEXT NOT NULL,
+                            project TEXT NOT NULL,
+                            event_type TEXT NOT NULL,
+                            input_hash TEXT NOT NULL,
+                            canonical_input_json TEXT NOT NULL DEFAULT '',
+                            risk_score INTEGER NOT NULL,
+                            action_taken TEXT NOT NULL,
+                            details_json TEXT NOT NULL,
+                            prev_hash TEXT NOT NULL DEFAULT '',
+                            record_hash TEXT NOT NULL DEFAULT ''
                         )
                         """
                     )
-                    conn.execute(
-                        """
-                        INSERT OR IGNORE INTO token_vault (run_id, token, real_value, updated_at)
-                        SELECT 'legacy', token, real_value, updated_at FROM _token_vault_legacy
-                        """
-                    )
-                    conn.execute("DROP TABLE _token_vault_legacy")
-                else:
-                    conn.execute(
-                        """
-                        CREATE TABLE IF NOT EXISTS token_vault (
-                            run_id TEXT NOT NULL,
-                            token TEXT NOT NULL,
-                            real_value TEXT NOT NULL,
-                            updated_at TEXT NOT NULL,
-                            PRIMARY KEY (run_id, token)
+                    audit_cols = {
+                        str(r["name"])
+                        for r in conn.execute("PRAGMA table_info(audit_events)").fetchall()
+                    }
+                    if "run_id" not in audit_cols:
+                        conn.execute(
+                            "ALTER TABLE audit_events ADD COLUMN run_id TEXT NOT NULL DEFAULT 'legacy'"
                         )
-                        """
-                    )
+                    if "canonical_input_json" not in audit_cols:
+                        conn.execute(
+                            "ALTER TABLE audit_events ADD COLUMN canonical_input_json TEXT NOT NULL DEFAULT ''"
+                        )
+                    if "prev_hash" not in audit_cols:
+                        conn.execute(
+                            "ALTER TABLE audit_events ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''"
+                        )
+                    if "record_hash" not in audit_cols:
+                        conn.execute(
+                            "ALTER TABLE audit_events ADD COLUMN record_hash TEXT NOT NULL DEFAULT ''"
+                        )
 
-                # Enforce append-only immutability at the SQLite engine level (ITSP.10.033 AU-9)
-                for trigger_name, table_name, operation in _AU9_TRIGGERS:
-                    conn.execute(
-                        f"""
-                        CREATE TRIGGER IF NOT EXISTS {trigger_name}
-                        BEFORE {operation} ON {table_name}
-                        BEGIN
-                            SELECT RAISE(ABORT, 'AU-9 violation: {table_name} records are append-only and immutable');
-                        END;
-                        """
-                    )
-                conn.execute("COMMIT")
-            except Exception:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-                raise
+                    vault_cols = {
+                        str(r["name"])
+                        for r in conn.execute("PRAGMA table_info(token_vault)").fetchall()
+                    }
+                    if vault_cols and "run_id" not in vault_cols:
+                        conn.execute("DROP TRIGGER IF EXISTS prevent_token_vault_update")
+                        conn.execute("DROP TRIGGER IF EXISTS prevent_token_vault_delete")
+                        conn.execute("ALTER TABLE token_vault RENAME TO _token_vault_legacy")
+                        conn.execute(
+                            """
+                            CREATE TABLE token_vault (
+                                run_id TEXT NOT NULL,
+                                token TEXT NOT NULL,
+                                real_value TEXT NOT NULL,
+                                updated_at TEXT NOT NULL,
+                                PRIMARY KEY (run_id, token)
+                            )
+                            """
+                        )
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO token_vault (run_id, token, real_value, updated_at)
+                            SELECT 'legacy', token, real_value, updated_at FROM _token_vault_legacy
+                            """
+                        )
+                        conn.execute("DROP TABLE _token_vault_legacy")
+                    else:
+                        conn.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS token_vault (
+                                run_id TEXT NOT NULL,
+                                token TEXT NOT NULL,
+                                real_value TEXT NOT NULL,
+                                updated_at TEXT NOT NULL,
+                                PRIMARY KEY (run_id, token)
+                            )
+                            """
+                        )
+
+                    # Enforce append-only immutability at the SQLite engine level (ITSP.10.033 AU-9)
+                    for trigger_name, table_name, operation in _AU9_TRIGGERS:
+                        conn.execute(
+                            f"""
+                            CREATE TRIGGER IF NOT EXISTS {trigger_name}
+                            BEFORE {operation} ON {table_name}
+                            BEGIN
+                                SELECT RAISE(ABORT, 'AU-9 violation: {table_name} records are append-only and immutable');
+                            END;
+                            """
+                        )
+                    conn.execute("COMMIT")
+                    self._restrict_companion_files()
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+        finally:
             self._restrict_companion_files()
 
     def _insert_token_mappings(
@@ -238,15 +288,18 @@ class AuditLogger:
         if not token_to_real:
             return
         effective_run_id = run_id if run_id is not None else self.run_id
-        with closing(self._connect(autocommit=True)) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                self._insert_token_mappings(conn, token_to_real, effective_run_id)
-                conn.execute("COMMIT")
-            except Exception:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-                raise
+        try:
+            with closing(self._connect(autocommit=True)) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self._insert_token_mappings(conn, token_to_real, effective_run_id)
+                    conn.execute("COMMIT")
+                    self._restrict_companion_files()
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+        finally:
             self._restrict_companion_files()
 
     def resolve_audit_token(
@@ -254,19 +307,24 @@ class AuditLogger:
         token: str,
         run_id: str | None = None,
     ) -> str | None:
-        """Resolve a stored token back to its original value for a specific run_id (or latest run if omitted)."""
+        """Resolve a stored token back to its original value for a specific run_id (or unambiguous single-value match if omitted)."""
         with closing(self._connect()) as conn:
             if run_id is not None:
                 row = conn.execute(
                     "SELECT real_value FROM token_vault WHERE run_id = ? AND token = ?",
                     (run_id, token),
                 ).fetchone()
-            else:
-                row = conn.execute(
-                    "SELECT real_value FROM token_vault WHERE token = ? ORDER BY rowid DESC LIMIT 1",
-                    (token,),
-                ).fetchone()
-            return str(row["real_value"]) if row is not None else None
+                return str(row["real_value"]) if row is not None else None
+            rows = conn.execute(
+                "SELECT DISTINCT real_value FROM token_vault WHERE token = ? LIMIT 2",
+                (token,),
+            ).fetchall()
+            if len(rows) > 1:
+                raise ValueError(
+                    f"Ambiguous token {token!r} maps to multiple values across runs; "
+                    "pass run_id or use resolve_token_for_event(record_id, token)."
+                )
+            return str(rows[0]["real_value"]) if rows else None
 
     def resolve_token_for_event(self, record_id: int, token: str) -> str | None:
         """Resolve a token in the exact run context of a specific audit_events row ID (AU-3)."""
@@ -342,11 +400,11 @@ class AuditLogger:
         prev_row = conn.execute(
             "SELECT record_hash FROM audit_events ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        prev_hash = (
-            str(prev_row["record_hash"])
-            if prev_row is not None and str(prev_row["record_hash"])
-            else "GENESIS"
-        )
+        if prev_row is not None:
+            prev_hash_val = prev_row["record_hash"]
+            prev_hash = str(prev_hash_val) if prev_hash_val else "GENESIS"
+        else:
+            prev_hash = "GENESIS"
         record_hash = self.compute_record_hash(
             run_id=run_id,
             timestamp=timestamp,
@@ -399,24 +457,27 @@ class AuditLogger:
             raise ValueError(f"risk_score must be between 0 and 10, got {risk_score}")
 
         effective_run_id = run_id if run_id is not None else self.run_id
-        with closing(self._connect(autocommit=True)) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                row_id = self._insert_event(
-                    conn,
-                    event_type=event_type,
-                    raw_input=raw_input,
-                    risk_score=score,
-                    action_taken=action_taken,
-                    details=details,
-                    project=project,
-                    run_id=effective_run_id,
-                )
-                conn.execute("COMMIT")
-            except Exception:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-                raise
+        try:
+            with closing(self._connect(autocommit=True)) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row_id = self._insert_event(
+                        conn,
+                        event_type=event_type,
+                        raw_input=raw_input,
+                        risk_score=score,
+                        action_taken=action_taken,
+                        details=details,
+                        project=project,
+                        run_id=effective_run_id,
+                    )
+                    conn.execute("COMMIT")
+                    self._restrict_companion_files()
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+        finally:
             self._restrict_companion_files()
         return row_id
 
@@ -472,28 +533,31 @@ class AuditLogger:
                 )
             )
 
-        with closing(self._connect(autocommit=True)) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                self._insert_token_mappings(conn, token_to_real, effective_run_id)
-                row_ids = [
-                    self._insert_event(
-                        conn,
-                        event_type=event_type,
-                        raw_input=raw_input,
-                        risk_score=risk_score,
-                        action_taken=action_taken,
-                        details=details,
-                        project=project,
-                        run_id=effective_run_id,
-                    )
-                    for event_type, raw_input, risk_score, action_taken, details in projected
-                ]
-                conn.execute("COMMIT")
-            except Exception:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-                raise
+        try:
+            with closing(self._connect(autocommit=True)) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self._insert_token_mappings(conn, token_to_real, effective_run_id)
+                    row_ids = [
+                        self._insert_event(
+                            conn,
+                            event_type=event_type,
+                            raw_input=raw_input,
+                            risk_score=risk_score,
+                            action_taken=action_taken,
+                            details=details,
+                            project=project,
+                            run_id=effective_run_id,
+                        )
+                        for event_type, raw_input, risk_score, action_taken, details in projected
+                    ]
+                    conn.execute("COMMIT")
+                    self._restrict_companion_files()
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+        finally:
             self._restrict_companion_files()
         return row_ids
 
@@ -557,9 +621,8 @@ class AuditLogger:
             return False, expected_prev, seen_hashed
         if str(row["prev_hash"]) != expected_prev:
             return False, expected_prev, seen_hashed
-        try:
-            risk_score = int(row["risk_score"])
-        except (TypeError, ValueError):
+        raw_score = row["risk_score"]
+        if type(raw_score) is not int:
             return False, expected_prev, seen_hashed
         expected_record_hash = cls.compute_record_hash(
             run_id=str(row["run_id"]),
@@ -567,7 +630,7 @@ class AuditLogger:
             project=str(row["project"]),
             event_type=str(row["event_type"]),
             input_hash=str(row["input_hash"]),
-            risk_score=risk_score,
+            risk_score=raw_score,
             action_taken=str(row["action_taken"]),
             details_json=str(row["details_json"]),
             prev_hash=str(row["prev_hash"]),
@@ -681,6 +744,21 @@ class AuditLogger:
                 reason=f"Audit database missing required table(s): {', '.join(missing_tables)}",
             )
 
+        vault_columns = {
+            str(row["name"])
+            for row in conn.execute("PRAGMA table_info(token_vault)").fetchall()
+        }
+        missing_vault_columns = sorted(_TOKEN_VAULT_REQUIRED_COLUMNS - vault_columns)
+        if missing_vault_columns:
+            return AuditVerificationResult(
+                ok=False,
+                row_count=0,
+                reason=(
+                    "Audit database token_vault missing required column(s): "
+                    f"{', '.join(missing_vault_columns)}"
+                ),
+            )
+
         trigger_problems: list[str] = []
         for trigger_name, table_name, operation in _AU9_TRIGGERS:
             trigger_info = triggers.get(trigger_name)
@@ -688,13 +766,19 @@ class AuditLogger:
                 trigger_problems.append(f"{trigger_name} (missing)")
                 continue
             trigger_table, trigger_sql = trigger_info
-            normalized_sql = " ".join(trigger_sql.lower().split())
+            cleaned_sql = _strip_sql_comments(trigger_sql)
+            normalized_sql = " ".join(cleaned_sql.lower().split())
+            trigger_pattern = rf"(?:{re.escape(trigger_name)}|\"{re.escape(trigger_name)}\")"
+            table_pattern = rf"(?:{re.escape(table_name)}|\"{re.escape(table_name)}\")"
+            canonical_pattern = (
+                rf"create trigger (?:if not exists )?{trigger_pattern} "
+                rf"before {operation.lower()} on {table_pattern} "
+                r"(?:for each row )?begin select raise\s*\(\s*abort\s*,\s*"
+                r"'(?:[^']|'')*'\s*\) ?; ?end ?;?"
+            )
             if trigger_table != table_name:
                 trigger_problems.append(f"{trigger_name} (wrong table: {trigger_table})")
-            elif (
-                f"before {operation.lower()} on {table_name.lower()}" not in normalized_sql
-                or "raise(abort," not in normalized_sql
-            ):
+            elif re.fullmatch(canonical_pattern, normalized_sql) is None:
                 trigger_problems.append(f"{trigger_name} (invalid definition)")
         if trigger_problems:
             return AuditVerificationResult(
@@ -763,17 +847,14 @@ class AuditLogger:
                         else:
                             failure_reason = "input_hash mismatch on legacy row"
                     else:
-                        try:
-                            int(row["risk_score"])
-                        except (TypeError, ValueError):
+                        if type(row["risk_score"]) is not int:
                             failure_reason = "malformed risk_score"
+                        elif str(row["input_hash"]) != cls.compute_sha256(canonical):
+                            failure_reason = "input_hash mismatch"
+                        elif str(row["prev_hash"]) != row_expected_prev:
+                            failure_reason = "prev_hash chain break"
                         else:
-                            if str(row["input_hash"]) != cls.compute_sha256(canonical):
-                                failure_reason = "input_hash mismatch"
-                            elif str(row["prev_hash"]) != row_expected_prev:
-                                failure_reason = "prev_hash chain break"
-                            else:
-                                failure_reason = "record_hash mismatch"
+                            failure_reason = "record_hash mismatch"
                     return AuditVerificationResult(
                         ok=False,
                         row_count=row_count,
@@ -809,15 +890,27 @@ class AuditLogger:
             resolved_path = path.resolve()
             base_uri = resolved_path.as_uri()
             wal_path = Path(f"{resolved_path}-wal")
-            try:
-                with closing(
-                    sqlite3.connect(f"{base_uri}?mode=ro", uri=True, timeout=5.0)
-                ) as conn:
+            shm_path = Path(f"{resolved_path}-shm")
+            journal_path = Path(f"{resolved_path}-journal")
+            ro_uri = f"{base_uri}?mode=ro"
+            immutable_uri = f"{base_uri}?mode=ro&immutable=1"
+
+            def _open_and_verify(uri: str) -> AuditVerificationResult:
+                with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
                     conn.row_factory = sqlite3.Row
                     return cls._verify_connection(
                         conn,
                         allow_legacy_unhashed=allow_legacy_unhashed,
                     )
+
+            if (
+                not wal_path.exists()
+                and not shm_path.exists()
+                and not journal_path.exists()
+            ):
+                return _open_and_verify(immutable_uri)
+            try:
+                return _open_and_verify(ro_uri)
             except sqlite3.OperationalError as ro_exc:
                 error_text = str(ro_exc).lower()
                 if not any(marker in error_text for marker in _RO_FALLBACK_ERROR_MARKERS):
@@ -825,6 +918,16 @@ class AuditLogger:
                         ok=False,
                         row_count=0,
                         reason=f"Audit database verification error: {ro_exc}",
+                    )
+                if journal_path.exists() and journal_path.stat().st_size > 0:
+                    return AuditVerificationResult(
+                        ok=False,
+                        row_count=0,
+                        reason=(
+                            f"Audit database verification error: {ro_exc} "
+                            "(unrecovered -journal sidecar present; never open immutable=1 "
+                            "over a hot rollback journal)"
+                        ),
                     )
                 if wal_path.exists() and wal_path.stat().st_size > 0:
                     return AuditVerificationResult(
@@ -836,13 +939,7 @@ class AuditLogger:
                             "writable directory or checkpoint first)"
                         ),
                     )
-                retry_uri = f"{base_uri}?mode=ro&immutable=1"
-                with closing(sqlite3.connect(retry_uri, uri=True, timeout=5.0)) as conn:
-                    conn.row_factory = sqlite3.Row
-                    return cls._verify_connection(
-                        conn,
-                        allow_legacy_unhashed=allow_legacy_unhashed,
-                    )
+                return _open_and_verify(immutable_uri)
         except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
             return AuditVerificationResult(
                 ok=False,

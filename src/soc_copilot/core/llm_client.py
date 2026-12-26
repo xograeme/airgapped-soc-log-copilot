@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+import unicodedata
 
 import ollama
 from pydantic import ValidationError
@@ -152,9 +153,19 @@ def _neutralize_xml_tags_linear(text: str) -> str:
     return "".join(out)
 
 
+def _sanitize_for_xml(text: str) -> str:
+    """Strip Cc/Mn tag-evasion characters after NFKC/format normalization before XML neutralization."""
+    cleaned = strip_invisible_unicode(text)
+    return "".join(
+        ch
+        for ch in cleaned
+        if ch in "\t\n\r" or unicodedata.category(ch) not in ("Cc", "Mn")
+    )
+
+
 def _sanitize_untrusted_str(text: str) -> str:
-    """Normalize NFKC, strip invisible Unicode format chars, and neutralize XML tags in one string."""
-    return _neutralize_xml_tags_linear(strip_invisible_unicode(text))
+    """Normalize Unicode, strip invisible/control/combining chars, and neutralize XML tags in one string."""
+    return _neutralize_xml_tags_linear(_sanitize_for_xml(text))
 
 
 def _sanitize_json_tree(value: Any) -> Any:
@@ -238,7 +249,7 @@ class LocalLLMClient:
         if isinstance(parsed, (dict, list)):
             cleaned = json.dumps(_sanitize_json_tree(parsed), indent=2, ensure_ascii=True)
         else:
-            cleaned = _neutralize_xml_tags_linear(strip_invisible_unicode(stripped))
+            cleaned = _neutralize_xml_tags_linear(_sanitize_for_xml(stripped))
         return f"<untrusted_telemetry>\n{cleaned}\n</untrusted_telemetry>"
 
     @staticmethod
@@ -269,8 +280,22 @@ class LocalLLMClient:
         for key, prop_meta in props.items():
             max_len = prop_meta.get("maxLength")
             val = data.get(key)
-            if isinstance(max_len, int) and not isinstance(max_len, bool) and isinstance(val, str) and len(val) > max_len:
-                data[key] = val[:max_len] if max_len < 3 else val[: max_len - 3] + "..."
+            if not (
+                isinstance(max_len, int)
+                and not isinstance(max_len, bool)
+                and isinstance(val, str)
+            ):
+                continue
+            stripped_val = val.strip()
+            if stripped_val != val:
+                data[key] = stripped_val
+                modified = True
+            if len(stripped_val) > max_len:
+                data[key] = (
+                    stripped_val[:max_len]
+                    if max_len < 3
+                    else stripped_val[: max_len - 3] + "..."
+                )
                 modified = True
 
         return json.dumps(data) if modified else raw_json
@@ -298,6 +323,7 @@ class LocalLLMClient:
         base_content = self.wrap_untrusted_telemetry(window.model_dump_json(indent=2))
         schema = LLMIncidentAssessment.model_json_schema()
         user_content = base_content
+        first_failure_summary: str | None = None
 
         for attempt in range(2):
             try:
@@ -332,5 +358,13 @@ class LocalLLMClient:
                 ]
                 summary = "; ".join(err_parts) if err_parts else "schema validation failed"
                 if attempt == 1:
+                    if first_failure_summary is not None and first_failure_summary != summary:
+                        raise ValueError(
+                            f"LLM output failed schema validation: {summary} "
+                            f"(first attempt: {first_failure_summary})"
+                        ) from exc
                     raise ValueError(f"LLM output failed schema validation: {summary}") from exc
+                first_failure_summary = summary
                 user_content = self._append_correction_hint(base_content, summary)
+
+        raise AssertionError("unreachable")

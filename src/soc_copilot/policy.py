@@ -36,9 +36,14 @@ EVENT_TCP_FLOW_PACKET = "TCP_FLOW_PACKET"
 
 SAFE_INCIDENT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}\Z")
 SAFE_TARGET_TOKEN_RE = re.compile(
-    rf"^(?:NONE|{TOKEN_RE.pattern}|\[UNKNOWN_SESSION_IP\]|\[REDACTED_PII\])\Z"
+    rf"^(?:NONE|{TOKEN_RE.pattern}|\[UNKNOWN_SESSION_IP\])\Z"
 )
 THIS_NETWORK_IPV4 = ipaddress.IPv4Network("0.0.0.0/8")
+_IPV6_RESERVED_NETWORKS = (
+    ipaddress.IPv6Network("2001:2::/48"),
+    ipaddress.IPv6Network("2001:10::/28"),
+    ipaddress.IPv6Network("2001:20::/28"),
+)
 
 _SSH_FAILURE_EVENTS = (
     EVENT_SSH_FAILED_INVALID_USER,
@@ -193,7 +198,7 @@ def _ip_block_unsafe(window: AnomalyWindow) -> bool:
         return True
     return (
         window.target_host_token.startswith("[INTERNAL_HOST_")
-        and EVENT_WEB_PROTOCOL_C2_FLOW in window.event_breakdown
+        and window.event_breakdown.get(EVENT_WEB_PROTOCOL_C2_FLOW, 0) > 0
     )
 
 
@@ -210,6 +215,8 @@ def _is_reserved_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bo
         )
     if ip_obj.ipv4_mapped is not None:
         return _is_reserved_ip(ip_obj.ipv4_mapped)
+    if ip_obj.sixtofour is not None:
+        return _is_reserved_ip(ip_obj.sixtofour)
     return (
         ip_obj.is_loopback
         or ip_obj.is_unspecified
@@ -217,6 +224,7 @@ def _is_reserved_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bo
         or ip_obj.is_site_local
         or ip_obj.is_multicast
         or ip_obj.is_reserved
+        or any(ip_obj in net for net in _IPV6_RESERVED_NETWORKS)
     )
 
 
@@ -324,6 +332,7 @@ def build_triage_brief(
     sanitizer: LogSanitizer,
     incident_id: str = "SOC-001",
     escalate_threshold: int | None = None,
+    degraded_inference: bool = False,
 ) -> TriageBrief:
     """Deterministically resolve tokens, self-heal LLM action/token mismatches, and build TriageBrief."""
     action: AllowedAction = assessment.recommended_action
@@ -399,7 +408,11 @@ def build_triage_brief(
     if window.log_injection_detected and "[ALERT: OWASP LLM01" not in summary:
         prefix = "[ALERT: OWASP LLM01 Log-Injection Payload Neutralized] "
         combined = f"{prefix}{summary}"
-        summary = combined if len(combined) <= 400 else combined[:397] + "..."
+        summary = (
+            combined
+            if len(combined) <= DEGRADED_SUMMARY_MAX_CHARS
+            else combined[: DEGRADED_SUMMARY_MAX_CHARS - 3] + "..."
+        )
 
     return TriageBrief(
         incident_id=incident_id,
@@ -415,6 +428,7 @@ def build_triage_brief(
         resolved_target=resolved_target,
         event_count=window.event_count,
         log_injection_alert=window.log_injection_detected,
+        degraded_inference=degraded_inference,
         ufw_remediation_command=remediation.command,
     )
 
@@ -431,10 +445,12 @@ def _rule_matches(window: AnomalyWindow, rule: IndicatorRule) -> bool:
     ssh_failures = sum(window.event_breakdown.get(name, 0) for name in _SSH_FAILURE_EVENTS)
     if ssh_failures <= 0:
         return False
-    distinct_users = sum(
-        1
-        for token in window.target_user_tokens
-        if EXISTING_USER_TOKEN_RE.match(token) is not None
+    distinct_users = len(
+        {
+            token
+            for token in window.target_user_tokens
+            if EXISTING_USER_TOKEN_RE.match(token) is not None
+        }
     )
     if rule.fallback_kind == "ssh_multi":
         return distinct_users > 1
