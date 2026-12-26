@@ -7,6 +7,7 @@
 
 - **Generated:** `2026-11-18 23:15:59 UTC`
 - **Classification / Handling:** `LOCAL-ONLY / PROTECTED B EQUIVALENT`
+- **Audit Run ID:** `a1b2c3d4e5f64789a0b1c2d3e4f56789`
 - **Inference Endpoint:** `http://127.0.0.1:11434` (Loopback Air-Gap Enforced)
 - **Local Model:** `llama3.1:latest` (`temperature=0.0`, Grammar-Constrained JSON Schema)
 - **Compliance Alignment:** CCCS `ITSP.80.101`, `ITSP.10.033 / ITSG-33` (`AU-2`, `AU-3`, `AU-6`, `AU-9`, `SI-4`, `SI-12`), TBS *Guide on Generative AI* (FASTER)
@@ -18,6 +19,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Incident ID** | `SOC-001` |
+| **Audit Row ID** | `1` |
 | **MITRE ATT&CK ID** | [`T1110.003`](https://attack.mitre.org/techniques/T1110/003/) — Brute Force: Password Spraying |
 | **Tactic** | Credential Access |
 | **Severity Score** | **9/10** (Confidence: High) |
@@ -39,6 +41,7 @@ sudo ufw insert 1 deny from 203.0.113.45 to any comment 'SOC-001'
 | Field | Value |
 | :--- | :--- |
 | **Incident ID** | `SOC-002` |
+| **Audit Row ID** | `2` |
 | **MITRE ATT&CK ID** | [`T1548.003`](https://attack.mitre.org/techniques/T1548/003/) — Abuse Elevation Control Mechanism: Sudo and Sudo Caching |
 | **Tactic** | Privilege Escalation |
 | **Severity Score** | **9/10** (Confidence: High) |
@@ -62,6 +65,7 @@ sudo usermod -L dev_alex
 | Field | Value |
 | :--- | :--- |
 | **Incident ID** | `SOC-003` |
+| **Audit Row ID** | `3` |
 | **MITRE ATT&CK ID** | [`T1046`](https://attack.mitre.org/techniques/T1046/) — Network Service Discovery |
 | **Tactic** | Discovery |
 | **Severity Score** | **7/10** (Confidence: High) |

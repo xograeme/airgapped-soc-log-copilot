@@ -165,3 +165,34 @@ def test_ollama_model_whitespace_is_stripped(tmp_path: Path) -> None:
     env_file.write_text('OLLAMA_MODEL="  qwen2.5:7b  "\n', encoding="utf-8")
     loaded = load_config(env_file)
     assert loaded.ollama_model == "qwen2.5:7b"
+
+
+def test_host_whitespace_and_empty_port_rejected() -> None:
+    for bad_host in (
+        " http://127.0.0.1:11434",
+        "http://127.0.0.1:11434 ",
+        "http://127.0.0.1:",
+        "http://[::1]:",
+    ):
+        with pytest.raises(ValueError, match="Air-gap violation"):
+            AppConfig(ollama_host=bad_host)
+
+
+def test_bool_config_values_are_rejected() -> None:
+    for kwargs in (
+        {"ollama_num_ctx": True},
+        {"alert_threshold": True},
+        {"llm_timeout_seconds": True},
+        {"escalate_threshold": True},
+    ):
+        with pytest.raises(ValueError, match="not a boolean"):
+            AppConfig(**kwargs)
+
+
+def test_ollama_num_ctx_bounds_and_escalate_threshold_zero_rejected() -> None:
+    with pytest.raises(ValueError, match="OLLAMA_NUM_CTX must be between 512 and 32768"):
+        AppConfig(ollama_num_ctx=511)
+    with pytest.raises(ValueError, match="OLLAMA_NUM_CTX must be between 512 and 32768"):
+        AppConfig(ollama_num_ctx=32769)
+    with pytest.raises(ValueError, match="ESCALATE_THRESHOLD must be between 1 and 10"):
+        AppConfig(escalate_threshold=0)

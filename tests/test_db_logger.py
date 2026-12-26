@@ -712,32 +712,56 @@ def test_verify_database_readonly_shm_fallback_and_nonempty_wal_fail_closed(
 ) -> None:
     db_file = tmp_path / "ro_clean.db"
     wal_file = Path(f"{db_file}-wal")
+    shm_file = Path(f"{db_file}-shm")
     logger = AuditLogger(db_file)
     _log_sample_event(logger, "clean")
-    assert not wal_file.exists() or wal_file.stat().st_size == 0
+    assert not wal_file.exists() and not shm_file.exists()
 
     real_connect = sqlite3.connect
     attempted_uris: list[str] = []
+    ro_error = ["unable to open database file"]
 
     def fake_connect(database: str, *args: object, **kwargs: object) -> sqlite3.Connection:
         attempted_uris.append(database)
         if "?mode=ro" in database and "immutable=1" not in database:
-            raise sqlite3.OperationalError("unable to open database file")
+            raise sqlite3.OperationalError(ro_error[0])
         return real_connect(database, *args, **kwargs)
 
     monkeypatch.setattr("soc_copilot.core.db_logger.sqlite3.connect", fake_connect)
 
+    # (a) No -wal/-shm -> immutable=1 directly, with no sidecars created
     result = AuditLogger.verify_database(db_file)
     assert result.ok is True
     assert result.row_count == 1
+    assert any("?mode=ro&immutable=1" in uri for uri in attempted_uris)
+    assert not any(uri.endswith("?mode=ro") for uri in attempted_uris)
+    assert not wal_file.exists() and not shm_file.exists()
+
+    # (b) 0-byte -wal + read-only/SHM failure -> falls back to immutable=1 and succeeds
+    wal_file.write_bytes(b"")
+    attempted_uris.clear()
+    fallback = AuditLogger.verify_database(db_file)
+    assert fallback.ok is True
+    assert fallback.row_count == 1
     assert any(uri.endswith("?mode=ro") for uri in attempted_uris)
     assert any("?mode=ro&immutable=1" in uri for uri in attempted_uris)
 
+    # (c) Non-empty -wal fails closed and never attempts immutable=1
     wal_file.write_bytes(b"uncheckpointed")
     attempted_uris.clear()
     blocked = AuditLogger.verify_database(db_file)
     assert blocked.ok is False
     assert "uncheckpointed -wal" in blocked.reason
+    assert any(uri.endswith("?mode=ro") for uri in attempted_uris)
+    assert not any("immutable=1" in uri for uri in attempted_uris)
+
+    # (d) disk i/o error is not a read-only/SHM fallback marker
+    wal_file.write_bytes(b"")
+    attempted_uris.clear()
+    ro_error[0] = "disk I/O error"
+    io_failed = AuditLogger.verify_database(db_file)
+    assert io_failed.ok is False
+    assert "disk I/O error" in io_failed.reason
     assert not any("immutable=1" in uri for uri in attempted_uris)
 
 
@@ -805,4 +829,296 @@ def test_verify_database_schema_error_does_not_retry_immutable_or_append_wal_hin
     res_symlink = AuditLogger.verify_database(link_path)
     assert res_symlink.ok is False
     assert "uncheckpointed -wal" in res_symlink.reason
+    assert not any("immutable=1" in uri for uri in attempted_uris)
+
+
+def _recreate_audit_update_trigger(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TRIGGER prevent_audit_events_update
+        BEFORE UPDATE ON audit_events
+        BEGIN
+            SELECT RAISE(ABORT, 'AU-9 violation: audit_events records are append-only and immutable');
+        END;
+        """
+    )
+
+
+def _create_audit_stub(
+    db_file: Path,
+    *,
+    audit_id_sql: str = "INTEGER PRIMARY KEY AUTOINCREMENT",
+    record_hash_sql: str = "TEXT NOT NULL DEFAULT ''",
+) -> None:
+    with closing(sqlite3.connect(db_file)) as conn, conn:
+        conn.execute(
+            f"""
+            CREATE TABLE audit_events (
+                id {audit_id_sql},
+                run_id TEXT NOT NULL DEFAULT 'legacy',
+                timestamp TEXT NOT NULL,
+                project TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                input_hash TEXT NOT NULL,
+                canonical_input_json TEXT NOT NULL DEFAULT '',
+                risk_score INTEGER NOT NULL,
+                action_taken TEXT NOT NULL,
+                details_json TEXT NOT NULL,
+                prev_hash TEXT NOT NULL DEFAULT '',
+                record_hash {record_hash_sql}
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE token_vault (
+                run_id TEXT NOT NULL,
+                token TEXT NOT NULL,
+                real_value TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (run_id, token)
+            )
+            """
+        )
+        for trigger_name, table_name, operation in (
+            ("prevent_audit_events_update", "audit_events", "UPDATE"),
+            ("prevent_audit_events_delete", "audit_events", "DELETE"),
+            ("prevent_token_vault_update", "token_vault", "UPDATE"),
+            ("prevent_token_vault_delete", "token_vault", "DELETE"),
+        ):
+            conn.execute(
+                f"""
+                CREATE TRIGGER {trigger_name}
+                BEFORE {operation} ON {table_name}
+                BEGIN
+                    SELECT RAISE(ABORT, 'AU-9 violation: {table_name} records are append-only and immutable');
+                END;
+                """
+            )
+
+
+def test_verify_database_rejects_trigger_spoofs_on_correct_table(tmp_path: Path) -> None:
+    spoof_triggers = (
+        "CREATE TRIGGER prevent_audit_events_update BEFORE UPDATE ON audit_events "
+        "WHEN 0 BEGIN SELECT RAISE(ABORT, 'AU-9 violation: spoof'); END;",
+        "CREATE TRIGGER prevent_audit_events_update BEFORE UPDATE ON audit_events "
+        "BEGIN SELECT RAISE(ABORT, 'AU-9 violation: spoof') WHERE 0; END;",
+        "CREATE TRIGGER prevent_audit_events_update BEFORE UPDATE ON audit_events "
+        "BEGIN /* SELECT RAISE(ABORT, 'AU-9 violation: spoof'); */ SELECT 1; END;",
+        "CREATE TRIGGER prevent_audit_events_update BEFORE UPDATE ON audit_events "
+        "BEGIN SELECT RAISE(ABORT, 'x') --\r/*\nWHERE 0; --\r*/;\nEND;",
+    )
+    for idx, spoof_sql in enumerate(spoof_triggers):
+        db_file = tmp_path / f"spoof_{idx}.db"
+        AuditLogger(db_file)
+        with closing(sqlite3.connect(db_file)) as conn, conn:
+            conn.execute("DROP TRIGGER prevent_audit_events_update")
+            conn.execute(spoof_sql)
+
+        result = AuditLogger.verify_database(db_file)
+        assert result.ok is False
+        assert "prevent_audit_events_update" in result.reason
+        assert "invalid definition" in result.reason
+
+
+def test_verify_database_and_chain_reject_float_risk_score_tampering(tmp_path: Path) -> None:
+    db_file = tmp_path / "float_score.db"
+    logger = AuditLogger(db_file)
+    _log_sample_event(logger, "row1")
+    with closing(sqlite3.connect(db_file)) as conn, conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_update")
+        conn.execute("UPDATE audit_events SET risk_score = 7.9 WHERE id = 1")
+        _recreate_audit_update_trigger(conn)
+
+    assert logger.verify_chain() is False
+    result = AuditLogger.verify_database(db_file)
+    assert result.ok is False
+    assert result.failed_row_id == 1
+    assert "malformed risk_score" in result.reason
+
+
+def test_verify_database_null_record_hash_fails_strict_but_allows_legacy(tmp_path: Path) -> None:
+    db_file = tmp_path / "null_hash.db"
+    _create_audit_stub(db_file, record_hash_sql="TEXT")
+    canonical = '{"legacy": true}'
+    with closing(sqlite3.connect(db_file)) as conn, conn:
+        conn.execute(
+            """
+            INSERT INTO audit_events (
+                id, run_id, timestamp, project, event_type, input_hash,
+                canonical_input_json, risk_score, action_taken, details_json,
+                prev_hash, record_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                1,
+                "legacy",
+                "2026-01-01T00:00:00+00:00",
+                "airgapped-soc-copilot",
+                "T1046",
+                AuditLogger.compute_sha256(canonical),
+                canonical,
+                7,
+                "BLOCK_IP",
+                "{}",
+                "GENESIS",
+                None,
+            ),
+        )
+
+    logger = AuditLogger(db_file)
+    _log_sample_event(logger, "next")
+    rows = logger.fetch_recent_events()
+    assert rows[0]["prev_hash"] == "GENESIS"
+    assert rows[0]["prev_hash"] != "None"
+
+    strict = AuditLogger.verify_database(db_file)
+    assert strict.ok is False
+    assert strict.failed_row_id == 1
+    assert "record_hash is missing or empty" in strict.reason
+    legacy = AuditLogger.verify_database(db_file, allow_legacy_unhashed=True)
+    assert legacy.ok is True
+    assert legacy.row_count == 2
+
+
+def test_verify_database_missing_vault_columns_and_non_numeric_row_id(tmp_path: Path) -> None:
+    missing_vault_db = tmp_path / "missing_vault_cols.db"
+    _create_audit_stub(missing_vault_db)
+    with closing(sqlite3.connect(missing_vault_db)) as conn, conn:
+        conn.execute("DROP TRIGGER prevent_token_vault_update")
+        conn.execute("DROP TRIGGER prevent_token_vault_delete")
+        conn.execute("DROP TABLE token_vault")
+        conn.execute("CREATE TABLE token_vault (token TEXT, real_value TEXT)")
+
+    missing_vault = AuditLogger.verify_database(missing_vault_db)
+    assert missing_vault.ok is False
+    assert "token_vault missing required column" in missing_vault.reason
+
+    non_numeric_db = tmp_path / "non_numeric_id.db"
+    _create_audit_stub(non_numeric_db, audit_id_sql="TEXT")
+    with closing(sqlite3.connect(non_numeric_db)) as conn, conn:
+        conn.execute(
+            """
+            INSERT INTO audit_events (
+                id, run_id, timestamp, project, event_type, input_hash,
+                canonical_input_json, risk_score, action_taken, details_json,
+                prev_hash, record_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "not-a-number",
+                "legacy",
+                "2026-01-01T00:00:00+00:00",
+                "airgapped-soc-copilot",
+                "T1046",
+                AuditLogger.compute_sha256(""),
+                "",
+                7,
+                "BLOCK_IP",
+                "{}",
+                "GENESIS",
+                "",
+            ),
+        )
+
+    non_numeric = AuditLogger.verify_database(non_numeric_db)
+    assert non_numeric.ok is False
+    assert "non-numeric or NULL id" in non_numeric.reason
+
+
+def test_resolve_audit_token_without_run_id_raises_when_ambiguous(tmp_path: Path) -> None:
+    db_file = tmp_path / "ambiguous.db"
+    logger_a = AuditLogger(db_file, run_id="run-a")
+    logger_a.save_token_mappings({"[EXTERNAL_IP_1]": "203.0.113.45"})
+    logger_b = AuditLogger(db_file, run_id="run-b")
+    logger_b.save_token_mappings({"[EXTERNAL_IP_1]": "198.51.100.99"})
+
+    with pytest.raises(ValueError, match="Ambiguous token"):
+        logger_b.resolve_audit_token("[EXTERNAL_IP_1]")
+    assert logger_b.resolve_audit_token("[EXTERNAL_IP_1]", run_id="run-a") == "203.0.113.45"
+
+
+def test_record_triage_run_rejects_out_of_range_risk_and_empty_records(
+    tmp_path: Path,
+) -> None:
+    logger = AuditLogger(tmp_path / "out_of_range.db")
+    window, brief = _triage_fixture()
+    bad_brief = brief.model_copy(update={"severity_score": 11})
+
+    assert logger.record_triage_run({}, []) == []
+    with pytest.raises(ValueError, match="risk_score must be between 0 and 10"):
+        logger.record_triage_run(
+            {"[EXTERNAL_IP_1]": "203.0.113.45"},
+            [(window, bad_brief)],
+        )
+    assert logger.fetch_recent_events() == []
+
+
+def test_verify_database_rejects_string_literal_comment_trigger_spoof(tmp_path: Path) -> None:
+    db_file = tmp_path / "string_comment_spoof.db"
+    AuditLogger(db_file)
+    spoof_sql = (
+        "CREATE TRIGGER prevent_audit_events_update BEFORE UPDATE ON audit_events "
+        "BEGIN "
+        "SELECT RAISE(ABORT, 'x/*') WHERE 0; "
+        "INSERT INTO pwned (x) VALUES (1); "
+        "SELECT RAISE(IGNORE); "
+        "SELECT RAISE(ABORT, '*/'); "
+        "END;"
+    )
+    with closing(sqlite3.connect(db_file)) as conn, conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_update")
+        conn.execute("CREATE TABLE pwned (x INTEGER)")
+        conn.execute(spoof_sql)
+
+    result = AuditLogger.verify_database(db_file)
+    assert result.ok is False
+    assert "prevent_audit_events_update (invalid definition)" in result.reason
+
+
+def test_verify_database_accepts_valid_trigger_sql_variants(tmp_path: Path) -> None:
+    variants = (
+        "CREATE TRIGGER prevent_audit_events_update BEFORE UPDATE ON audit_events "
+        "BEGIN SELECT RAISE(ABORT,'msg'); END;",
+        "CREATE TRIGGER prevent_audit_events_update BEFORE UPDATE ON audit_events "
+        "BEGIN SELECT RAISE(ABORT, 'AU-9 -- immutable'); END;",
+        'CREATE TRIGGER "prevent_audit_events_update" BEFORE UPDATE ON "audit_events" '
+        "BEGIN SELECT RAISE(ABORT, 'msg'); END;",
+    )
+    for idx, trigger_sql in enumerate(variants):
+        db_file = tmp_path / f"valid_trigger_{idx}.db"
+        AuditLogger(db_file)
+        with closing(sqlite3.connect(db_file)) as conn, conn:
+            conn.execute("DROP TRIGGER prevent_audit_events_update")
+            conn.execute(trigger_sql)
+
+        result = AuditLogger.verify_database(db_file)
+        assert result.ok is True, result.reason
+        assert result.row_count == 0
+
+
+def test_verify_database_nonempty_rollback_journal_prevents_immutable_shortcut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "rollback_journal.db"
+    _create_audit_stub(db_file)
+    journal_file = Path(f"{db_file}-journal")
+    journal_file.write_bytes(b"hot rollback journal")
+    assert not Path(f"{db_file}-wal").exists()
+    assert not Path(f"{db_file}-shm").exists()
+
+    real_connect = sqlite3.connect
+    attempted_uris: list[str] = []
+
+    def fake_connect(database: str, *args: object, **kwargs: object) -> sqlite3.Connection:
+        attempted_uris.append(database)
+        if "?mode=ro" in database and "immutable=1" not in database:
+            raise sqlite3.OperationalError("unable to open database file")
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr("soc_copilot.core.db_logger.sqlite3.connect", fake_connect)
+    result = AuditLogger.verify_database(db_file)
+    assert result.ok is False
+    assert "unrecovered -journal sidecar" in result.reason
+    assert any(uri.endswith("?mode=ro") for uri in attempted_uris)
     assert not any("immutable=1" in uri for uri in attempted_uris)

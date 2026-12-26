@@ -4,8 +4,12 @@ import ipaddress
 
 import pytest
 
+from soc_copilot.core.sanitizer import LogSanitizer
+from soc_copilot.models import AnomalyWindow, LLMIncidentAssessment
 from soc_copilot.policy import (
+    build_degraded_assessment,
     build_remediation,
+    build_triage_brief,
     format_lock_user_caveat,
     format_prompt_mapping_guidance,
 )
@@ -160,3 +164,172 @@ def test_format_lock_user_caveat_markdown_and_compact() -> None:
     assert "usermod -L" in compact
     assert "sudo chage -E 0 dev_alex" in compact
     assert "authorized_keys" in compact
+
+
+@pytest.mark.parametrize(
+    "ip",
+    [
+        "2002:7f00:0001::1",
+        "2002:0000:0000::1",
+        "2002:a9fe:0101::1",
+        "2002:e000:0001::1",
+        "2002:ffff:ffff::1",
+        "2001:2::1",
+        "2001:10::1",
+        "2001:20::1",
+    ],
+)
+def test_build_remediation_rejects_6to4_rfc5180_and_orchid_ipv6(ip: str) -> None:
+    with pytest.raises(ValueError, match="Refusing to block reserved/loopback"):
+        build_remediation("BLOCK_IP", ip, "INC-08", "[EXTERNAL_IP_1]")
+
+
+def _policy_window(
+    *,
+    source_type: str = "auth_log",
+    offending_ip_token: str = "[EXTERNAL_IP_1]",
+    target_host_token: str = "[HOST_1]",
+    target_user_tokens: list[str] | None = None,
+    event_count: int = 5,
+    event_breakdown: dict[str, int] | None = None,
+    dst_ports: list[int] | None = None,
+    log_injection_detected: bool = False,
+) -> AnomalyWindow:
+    return AnomalyWindow(
+        source_type=source_type,  # type: ignore[arg-type]
+        offending_ip_token=offending_ip_token,
+        target_host_token=target_host_token,
+        target_user_tokens=target_user_tokens or [],
+        event_count=event_count,
+        event_breakdown=event_breakdown or {"SSH_FAILED_PASSWORD": event_count},
+        dst_ports=dst_ports or [],
+        sample_sanitized_lines=["sample"],
+        log_injection_detected=log_injection_detected,
+    )
+
+
+def _policy_assessment(
+    *,
+    action: str = "MONITOR_ONLY",
+    token: str = "NONE",
+    mitre: str = "T1071.001",
+    severity: int = 8,
+    summary: str = "Observed repeated suspicious events from [EXTERNAL_IP_1] against the target host.",
+) -> LLMIncidentAssessment:
+    return LLMIncidentAssessment(
+        attack_summary=summary,
+        mitre_attack_id=mitre,  # type: ignore[arg-type]
+        severity_score=severity,
+        confidence="High",
+        recommended_action=action,  # type: ignore[arg-type]
+        target_token=token,
+    )
+
+
+def test_build_triage_brief_degraded_flag_injection_truncation_and_escalation() -> None:
+    sanitizer = LogSanitizer()
+    ip_tok = sanitizer.sanitize_ip("203.0.113.5")
+    base_win = _policy_window(offending_ip_token=ip_tok)
+
+    monitor = _policy_assessment(action="MONITOR_ONLY", token="NONE", severity=5)
+    degraded = build_triage_brief(base_win, monitor, sanitizer, degraded_inference=True)
+    assert degraded.degraded_inference is True
+
+    long_assessment = _policy_assessment(
+        action="MONITOR_ONLY",
+        token="NONE",
+        summary="A" * 400,
+    )
+    inject_win = _policy_window(offending_ip_token=ip_tok, log_injection_detected=True)
+    injected = build_triage_brief(inject_win, long_assessment, sanitizer)
+    assert len(injected.attack_summary) == 400
+    assert injected.attack_summary.startswith("[ALERT: OWASP LLM01")
+    assert injected.attack_summary.endswith("...")
+
+    below = build_triage_brief(
+        base_win,
+        _policy_assessment(action="MONITOR_ONLY", token="NONE", severity=5),
+        sanitizer,
+        escalate_threshold=7,
+    )
+    assert below.recommended_action == "MONITOR_ONLY"
+    assert below.target_token == "NONE"
+    assert below.resolved_target == "NONE"
+
+
+def test_build_triage_brief_escalation_guard_for_ipv6_internal_zone_and_zero_c2() -> None:
+    sanitizer = LogSanitizer()
+    internal_v6 = sanitizer.sanitize_ip("fd00::10")
+    external_v6 = sanitizer.sanitize_ip("2001:db8::1")
+    monitor = _policy_assessment(action="MONITOR_ONLY", token="NONE", severity=8)
+
+    internal_pcap = _policy_window(
+        source_type="pcap_flow",
+        offending_ip_token=internal_v6,
+        target_host_token=external_v6,
+        event_count=15,
+        event_breakdown={"WEB_PROTOCOL_C2_FLOW": 15},
+        dst_ports=[443],
+    )
+    internal_brief = build_triage_brief(
+        internal_pcap, monitor, sanitizer, escalate_threshold=7
+    )
+    assert internal_brief.recommended_action == "MONITOR_ONLY"
+    assert internal_brief.target_token == "NONE"
+
+    zone_tok = sanitizer.sanitize_ip("2001:db8:42::1%eth0")
+    zone_win = _policy_window(offending_ip_token=zone_tok)
+    zone_brief = build_triage_brief(zone_win, monitor, sanitizer, escalate_threshold=7)
+    assert zone_brief.recommended_action == "MONITOR_ONLY"
+    assert zone_brief.resolved_target == "NONE"
+
+    ext_v4 = sanitizer.sanitize_ip("203.0.113.5")
+    int_v4 = sanitizer.sanitize_ip("10.0.0.10")
+    zero_c2_win = _policy_window(
+        source_type="pcap_flow",
+        offending_ip_token=ext_v4,
+        target_host_token=int_v4,
+        event_count=1,
+        event_breakdown={"WEB_PROTOCOL_C2_FLOW": 0},
+        dst_ports=[443],
+    )
+    zero_c2_brief = build_triage_brief(
+        zero_c2_win,
+        _policy_assessment(action="BLOCK_IP", token=ext_v4, severity=8),
+        sanitizer,
+    )
+    assert zero_c2_brief.recommended_action == "BLOCK_IP"
+    assert zero_c2_brief.resolved_target == "203.0.113.5"
+
+    inbound_v6_win = _policy_window(
+        source_type="pcap_flow",
+        offending_ip_token=external_v6,
+        target_host_token=internal_v6,
+        event_count=15,
+        event_breakdown={"WEB_PROTOCOL_C2_FLOW": 15},
+        dst_ports=[443],
+    )
+    inbound_brief = build_triage_brief(
+        inbound_v6_win,
+        _policy_assessment(action="BLOCK_IP", token=external_v6, severity=8),
+        sanitizer,
+    )
+    assert inbound_brief.recommended_action == "MONITOR_ONLY"
+    assert inbound_brief.ufw_remediation_command.startswith("# No automated containment")
+
+
+def test_build_degraded_assessment_truncates_summary_and_dedups_users() -> None:
+    duplicate_users = _policy_window(
+        target_user_tokens=["[USER_1]", "[USER_1]"],
+        event_breakdown={"SSH_FAILED_PASSWORD": 5},
+    )
+    degraded = build_degraded_assessment(duplicate_users, "inference failed")
+    assert degraded.mitre_attack_id == "T1110.001"
+    assert degraded.confidence == "Low"
+    assert degraded.recommended_action == "MONITOR_ONLY"
+
+    huge_breakdown = {f"VERY_LONG_EVENT_INDICATOR_{i:02d}": 1 for i in range(30)}
+    huge_win = _policy_window(event_count=30, event_breakdown=huge_breakdown)
+    truncated = build_degraded_assessment(huge_win, "x" * 100)
+    assert len(truncated.attack_summary) == 400
+    assert truncated.attack_summary.endswith("...")

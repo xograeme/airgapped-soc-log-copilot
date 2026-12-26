@@ -5,7 +5,7 @@ Local-only SOC triage context for ingesting raw host and network telemetry, stri
 ## Language
 
 **Anomaly Window**:
-A time-bounded cluster of sanitized telemetry events that crosses an alert threshold and requires triage.
+A source-and-host-correlated cluster of sanitized telemetry events from a static log or capture slice that crosses an alert threshold and requires triage.
 _Avoid_: Alert batch, event bucket, log chunk
 
 **Token Vault**:
@@ -27,3 +27,7 @@ _Avoid_: Incident report, response plan, output card
 **Audit Trail**:
 The local append-only, hash-chained record of tokenized triage decisions kept separate from the **Token Vault** to satisfy data-minimization and tamper-evidence controls.
 _Avoid_: Audit log, DB history, event table
+
+**Audit Verification**:
+Read-only inspection of an existing **Audit Trail** database (`--verify-audit`) that checks schema integrity, canonical AU-9 append-only triggers, and the full SHA-256 hash chain from `"GENESIS"` without creating or modifying database files.
+_Avoid_: DB check, health check, log scan
