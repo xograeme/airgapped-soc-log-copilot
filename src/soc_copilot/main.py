@@ -96,17 +96,22 @@ def _sanitize_md_prose(value: str) -> str:
 def _write_private_markdown(path: Path, content: str) -> None:
     """Write an exported Markdown report with owner-only (0o600) permissions on POSIX."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(
+        path,
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
     try:
         if hasattr(os, "fchmod"):
             try:
                 os.fchmod(fd, 0o600)
             except OSError:
                 pass
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        else:
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
         fh = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
     except Exception:
         os.close(fd)
@@ -125,6 +130,8 @@ def format_markdown_report(
     audit_row_ids: Sequence[int] | None = None,
 ) -> str:
     """Format TriageBriefs (or dry-run AnomalyWindows) and the token vault into Markdown."""
+    if audit_row_ids is not None and len(audit_row_ids) != len(briefs):
+        raise ValueError("audit_row_ids must have the same length as briefs")
     ts_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     safe_host = _escape_md_cell(ollama_host)
     safe_model = _escape_md_cell(model_name)
@@ -236,12 +243,12 @@ def format_markdown_report(
                 ]
             )
 
-    lines.extend(
-        [
-            "## Pre-Inference Sanitization Vault (Run-Scoped Local Token Mapping — Persisted in SQLite token_vault)",
-            "",
-        ]
+    vault_heading = (
+        "## Pre-Inference Sanitization Vault (Run-Scoped Local Token Mapping — Persisted in SQLite token_vault)"
+        if audit_run_id is not None
+        else "## Token Vault (Sanitized Mapping — Not Persisted)"
     )
+    lines.extend([vault_heading, ""])
     if sanitizer.token_to_real:
         lines.extend(
             [
@@ -324,6 +331,8 @@ def run_pipeline(
     out_console: Console = console,
 ) -> tuple[list[AnomalyWindow], list[TriageBrief], LogSanitizer]:
     """Execute the end-to-end parsing, sanitization, LLM triage, and SQLite audit pipeline."""
+    if threshold is not None and (isinstance(threshold, bool) or threshold < 1):
+        raise ValueError("threshold must be >= 1")
     cfg = config if config is not None else load_config()
     sanitizer = LogSanitizer()
     windows: list[AnomalyWindow] = []
@@ -331,6 +340,27 @@ def run_pipeline(
     auth_thresh = threshold if threshold is not None else cfg.alert_threshold
     pcap_thresh = threshold if threshold is not None else max(cfg.alert_threshold, 10)
     eff_escalate = escalate_threshold if escalate_threshold is not None else cfg.escalate_threshold
+
+    def _export_markdown(
+        export_briefs: Sequence[TriageBrief],
+        *,
+        audit_run_id: str | None = None,
+        audit_row_ids: Sequence[int] | None = None,
+    ) -> None:
+        if export_md is None:
+            return
+        _write_private_markdown(
+            Path(export_md),
+            format_markdown_report(
+                windows,
+                export_briefs,
+                sanitizer,
+                model_name=cfg.ollama_model,
+                ollama_host=cfg.ollama_host,
+                audit_run_id=audit_run_id,
+                audit_row_ids=audit_row_ids,
+            ),
+        )
 
     for log_path in _normalize_paths(auth_log):
         windows.extend(parse_auth_log(log_path, sanitizer, threshold=auth_thresh))
@@ -353,60 +383,53 @@ def run_pipeline(
             vault_table.add_row(Text(tok), Text(val))
         out_console.print(vault_table)
 
-        if export_md is not None:
-            _write_private_markdown(
-                Path(export_md),
-                format_markdown_report(
-                    windows, [], sanitizer, model_name=cfg.ollama_model, ollama_host=cfg.ollama_host
-                ),
-            )
+        _export_markdown([])
         return windows, [], sanitizer
 
     if not windows:
         out_console.print("[dim]No anomaly windows met the configured threshold.[/dim]")
-        if export_md is not None:
-            _write_private_markdown(
-                Path(export_md),
-                format_markdown_report(
-                    [], [], sanitizer, model_name=cfg.ollama_model, ollama_host=cfg.ollama_host
-                ),
-            )
+        _export_markdown([])
         return [], [], sanitizer
 
     client = llm_client if llm_client is not None else LocalLLMClient(cfg)
     logger = db_logger if db_logger is not None else AuditLogger(cfg.db_path)
     briefs: list[TriageBrief] = []
     audit_records: list[tuple[AnomalyWindow, TriageBrief]] = []
+    degraded_panels: list[tuple[str, str]] = []
     degraded_count = 0
 
     for idx, win in enumerate(windows, start=1):
         incident_id = f"SOC-{idx:03d}"
         assessment, degraded_reason = assess_window(client, win)
+        is_degraded = bool(degraded_reason)
         brief = build_triage_brief(
             win,
             assessment,
             sanitizer,
             incident_id=incident_id,
             # A degraded assessment must never be auto-escalated into active containment.
-            escalate_threshold=None if degraded_reason else eff_escalate,
+            escalate_threshold=None if is_degraded else eff_escalate,
+            degraded_inference=is_degraded,
         )
-        if degraded_reason:
+        if is_degraded:
             degraded_count += 1
-            brief = brief.model_copy(update={"degraded_inference": True})
-            out_console.print(
-                Panel(
-                    f"Local inference failed for {incident_id}; emitting a deterministic "
-                    f"fallback classification instead of aborting the batch.\n"
-                    f"[dim]{escape(degraded_reason)}[/dim]",
-                    title="[bold yellow]DEGRADED INFERENCE[/bold yellow]",
-                    border_style="yellow",
-                )
-            )
+            degraded_panels.append((incident_id, degraded_reason or ""))
 
         audit_records.append((win, brief))
         briefs.append(brief)
 
     audit_row_ids = logger.record_triage_run(sanitizer.token_to_real, audit_records)
+
+    for incident_id, degraded_reason in degraded_panels:
+        out_console.print(
+            Panel(
+                f"Local inference failed for {incident_id}; emitting a deterministic "
+                f"fallback classification instead of aborting the batch.\n"
+                f"[dim]{escape(degraded_reason)}[/dim]",
+                title="[bold yellow]DEGRADED INFERENCE[/bold yellow]",
+                border_style="yellow",
+            )
+        )
 
     for brief in briefs:
         render_rich_brief(brief, out_console=out_console)
@@ -417,19 +440,11 @@ def run_pipeline(
             f"classification because local inference failed. Manual triage is required.[/bold yellow]"
         )
 
-    if export_md is not None:
-        _write_private_markdown(
-            Path(export_md),
-            format_markdown_report(
-                windows,
-                briefs,
-                sanitizer,
-                model_name=cfg.ollama_model,
-                ollama_host=cfg.ollama_host,
-                audit_run_id=logger.run_id,
-                audit_row_ids=audit_row_ids,
-            ),
-        )
+    _export_markdown(
+        briefs,
+        audit_run_id=logger.run_id,
+        audit_row_ids=audit_row_ids,
+    )
 
     return windows, briefs, sanitizer
 
@@ -504,16 +519,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     _configure_utf8_stdio()
     try:
         args = parse_args(argv)
-        cfg = load_config()
-        if args.db_path is not None:
-            cfg = replace(cfg, db_path=args.db_path)
         if args.verify_audit:
-            result = AuditLogger.verify_database(cfg.db_path)
+            db_path = args.db_path if args.db_path is not None else load_config().db_path
+            result = AuditLogger.verify_database(db_path)
             if result.ok:
                 console.print(f"[bold green]{escape(result.reason)}[/bold green]")
                 return 0
             Console(stderr=True).print(f"[bold red]Error:[/bold red] {escape(result.reason)}")
             return 1
+        cfg = load_config()
+        if args.db_path is not None:
+            cfg = replace(cfg, db_path=args.db_path)
         if args.model is not None:
             cfg = replace(cfg, ollama_model=args.model)
         if args.escalate_threshold is not None:

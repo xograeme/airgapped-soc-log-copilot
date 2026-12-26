@@ -44,7 +44,7 @@ SSH_FAILED_INVALID_RE = re.compile(
 )
 SSH_FAILED_VALID_RE = re.compile(
     _SSHD_PREFIX
-    + r"Failed (?:password|publickey) for\s+(?!invalid user\s)(\S+)\s+from\s+(\S+)"
+    + r"Failed (?:password|publickey|keyboard-interactive(?:/pam)?) for\s+(?!invalid user\s)(\S+)\s+from\s+(\S+)"
 )
 SSH_INVALID_USER_STANDALONE_RE = re.compile(
     _SSHD_PREFIX + r"Invalid user\s+(\S+)\s+from\s+(\S+)"
@@ -83,6 +83,7 @@ LOCAL_SYSTEM_ACCOUNTS = {
 }
 WEB_C2_PORTS = {80, 443, 8080, 8443}
 EPOCH_RE = re.compile(r"^\d+(?:\.\d+)?\Z")
+HEADER_FIELD_RE = re.compile(r"^[a-z0-9_.]+\Z")
 
 SYN_TRUE_VALUES = {"1", "true", "0x00000001", "0x01", "set"}
 ACK_TRUE_VALUES = {"1", "true", "0x00000001", "0x01", "set"}
@@ -108,8 +109,11 @@ class _AggregationBucket:
 
 def _canonicalize_ip(ip_str: str) -> str | None:
     """Return the canonical compressed IPv4/IPv6 string, or None if invalid."""
+    candidate = ip_str.strip()
+    if len(candidate) >= 2 and candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
     try:
-        return str(ipaddress.ip_address(ip_str.strip()))
+        return str(ipaddress.ip_address(candidate))
     except ValueError:
         return None
 
@@ -133,6 +137,8 @@ def parse_auth_log(
     threshold: int = 5,
 ) -> list[AnomalyWindow]:
     """Parse a static Linux auth.log file and aggregate security events by source IP and target host."""
+    if isinstance(threshold, bool) or threshold < 1:
+        raise ValueError("threshold must be >= 1")
     path = Path(log_path)
     if not path.is_file():
         raise FileNotFoundError(f"Auth log file not found: {path}")
@@ -161,11 +167,6 @@ def parse_auth_log(
 
             # Scan the full untruncated line for prompt-injection phrases before slicing
             line_has_prompt_injection = sanitizer.scan_line(full_line)
-            line_ips: list[str] = []
-            if line_has_prompt_injection:
-                line_ips = _extract_valid_ips(full_line)
-                if line_ips:
-                    poisoned_ips.update(line_ips)
 
             event_type: str | None = None
             username: str | None = None
@@ -231,14 +232,24 @@ def parse_auth_log(
                     )
                 is_sudo_event = True
 
-            if not event_type or not src_ip or (not username and not is_kernel_promisc):
-                if line_has_prompt_injection and not line_ips:
+            if not event_type:
+                if line_has_prompt_injection:
+                    line_ips = _extract_valid_ips(full_line)
+                    if line_ips:
+                        poisoned_ips.update(line_ips)
+                    else:
+                        unattributed_injection_hosts.add(sanitizer.sanitize_hostname(raw_host))
+                continue
+            if not src_ip or (not username and not is_kernel_promisc):
+                if line_has_prompt_injection:
                     unattributed_injection_hosts.add(sanitizer.sanitize_hostname(raw_host))
                 continue
             if src_ip != UNKNOWN_SESSION_IP and _canonicalize_ip(src_ip) is None:
-                if line_has_prompt_injection and not line_ips:
+                if line_has_prompt_injection:
                     unattributed_injection_hosts.add(sanitizer.sanitize_hostname(raw_host))
                 continue
+            if line_has_prompt_injection and src_ip != UNKNOWN_SESSION_IP:
+                poisoned_ips.add(src_ip)
 
             result = sanitizer.sanitize_line(
                 parse_line,
@@ -290,7 +301,7 @@ def parse_auth_log(
                 bucket.sample_sanitized_lines.append(sanitized_line)
                 bucket.sample_slot_pairs.append(pair_key)
                 bucket.seen_event_user_pairs.add(pair_key)
-            elif pair_key not in bucket.seen_event_user_pairs:
+            elif pair_key not in bucket.seen_event_user_pairs or line_itself_had_injection:
                 pair_counts: dict[tuple[str, str], int] = {}
                 for existing_pair in bucket.sample_slot_pairs:
                     pair_counts[existing_pair] = pair_counts.get(existing_pair, 0) + 1
@@ -405,6 +416,8 @@ def _parse_tsv_lines(
     threshold: int,
 ) -> list[AnomalyWindow]:
     """Stream-parse tshark TSV lines into aggregated flow AnomalyWindows."""
+    if isinstance(threshold, bool) or threshold < 1:
+        raise ValueError("threshold must be >= 1")
     buckets: dict[tuple[str, str], _AggregationBucket] = {}
     poisoned_ips: set[str] = set()
     header_seen = False
@@ -418,38 +431,37 @@ def _parse_tsv_lines(
 
     for raw_line in raw_lines:
         cleaned_line = sanitizer.strip_control_chars(raw_line.rstrip("\r\n"))
-        trimmed = cleaned_line[:MAX_LINE_LENGTH]
-        if not trimmed.strip():
-            continue
-        if trimmed.lstrip().startswith("frame.time_epoch"):
-            header_seen = True
-            header_has_ipv6 = "ipv6.src" in {c.strip() for c in cleaned_line.split("\t")}
+        if not cleaned_line.strip():
             continue
 
         # Split on tabs before slicing display sample text so long IPv6 rows keep trailing columns
         parts = cleaned_line.split("\t")
 
+        # Scan the full untruncated row for prompt-injection phrases before 300-char slicing
+        line_had_injection = sanitizer.scan_line(cleaned_line)
+        if (
+            parts
+            and parts[0].strip() == "frame.time_epoch"
+            and all(HEADER_FIELD_RE.match(part.strip()) for part in parts)
+            and not line_had_injection
+        ):
+            header_seen = True
+            header_has_ipv6 = "ipv6.src" in {c.strip() for c in parts}
+            continue
+
         use_8col = len(parts) >= 8 and (
             (header_seen and header_has_ipv6)
             or (
                 not header_seen
-                and any(_first_valid_ip(p) is not None for p in parts[3:5])
+                and (
+                    any(_first_valid_ip(p) is not None for p in parts[3:5])
+                    or (not parts[3].strip() and not parts[4].strip())
+                )
             )
         )
 
-        # Scan the full untruncated row for prompt-injection phrases before 300-char slicing
-        line_had_injection = sanitizer.scan_line(cleaned_line)
-        if line_had_injection:
-            # Propagate injection flags to matching source IP windows without poisoning dst_ip
-            src_cols = (1, 3) if use_8col else (1,)
-            row_src_ips = [
-                ip for col in src_cols if len(parts) > col and (ip := _first_valid_ip(parts[col]))
-            ]
-            if row_src_ips:
-                poisoned_ips.update(row_src_ips)
-            else:
-                poisoned_ips.update(_extract_valid_ips(cleaned_line))
-
+        src_ip: str | None = None
+        dst_ip: str | None = None
         if use_8col:
             ts_str = parts[0].strip()
             src_ip = _first_valid_ip(parts[1]) or _first_valid_ip(parts[3])
@@ -464,7 +476,18 @@ def _parse_tsv_lines(
             dst_port_str = parts[3].strip()
             syn_str = parts[4].strip().lower()
             ack_str = parts[5].strip().lower()
-        else:
+
+        if line_had_injection:
+            if src_ip:
+                poisoned_ips.add(src_ip)
+            elif len(parts) >= 3:
+                for col in ((1, 3) if use_8col else (1,)):
+                    if len(parts) > col and (cand := _first_valid_ip(parts[col])):
+                        poisoned_ips.add(cand)
+            else:
+                poisoned_ips.update(_extract_valid_ips(cleaned_line))
+
+        if not use_8col and len(parts) < 6:
             continue
 
         # The timestamp is echoed into LLM-bound sample lines, so it must be a plain numeric epoch
@@ -520,18 +543,16 @@ def _parse_tsv_lines(
                 bucket.injection_sample_slots.add(len(bucket.sample_sanitized_lines))
             bucket.sample_sanitized_lines.append(sample_text)
         elif is_high_signal and sample_text not in bucket.sample_sanitized_lines:
-            slot = next(
-                (
-                    i
-                    for i in range(1, MAX_SAMPLE_LINES)
-                    if i not in bucket.injection_sample_slots
-                ),
-                None,
-            )
-            if slot is not None:
-                bucket.sample_sanitized_lines[slot] = sample_text
-                if protect_slot:
-                    bucket.injection_sample_slots.add(slot)
+            span = MAX_SAMPLE_LINES - 1
+            for offset in range(span):
+                candidate = ((bucket.next_evict_slot - 1 + offset) % span) + 1
+                if candidate not in bucket.injection_sample_slots:
+                    slot = candidate
+                    bucket.next_evict_slot = (candidate % span) + 1
+                    bucket.sample_sanitized_lines[slot] = sample_text
+                    if protect_slot:
+                        bucket.injection_sample_slots.add(slot)
+                    break
 
     windows: list[AnomalyWindow] = []
     for bucket in buckets.values():
@@ -563,6 +584,8 @@ def parse_pcap_or_tsv(
     fallback_tsv_path: Path | str | None = None,
 ) -> list[AnomalyWindow]:
     """Parse a tshark TSV export or .pcap capture into aggregated flow AnomalyWindows."""
+    if isinstance(threshold, bool) or threshold < 1:
+        raise ValueError("threshold must be >= 1")
     path = Path(input_path)
     if not path.is_file():
         raise FileNotFoundError(f"PCAP/TSV file not found: {path}")
