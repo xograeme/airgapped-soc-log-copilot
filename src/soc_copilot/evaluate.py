@@ -176,7 +176,7 @@ def evaluate(
     return {
         "mode": "live" if live else "offline",
         "model": config.ollama_model if live else None,
-        "corpus_sha256": hashlib.sha256(raw).hexdigest(),
+        "corpus_sha256": hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest(),
         "window_seconds": cfg.window_seconds,
         "session_ttl_seconds": cfg.session_ttl_seconds,
         "auth_threshold": threshold if threshold is not None else cfg.alert_threshold,

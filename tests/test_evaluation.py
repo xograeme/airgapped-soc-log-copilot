@@ -35,8 +35,13 @@ def test_offline_baseline_preserves_correct_decisions(tmp_path, monkeypatch, cor
     assert report == report_again
     assert report["mode"] == "offline"
     assert report["model"] is None
-    assert report["corpus_sha256"] == hashlib.sha256(CORPUS.read_bytes()).hexdigest()
+    assert report["corpus_sha256"] == hashlib.sha256(
+        CORPUS.read_bytes().replace(b"\r\n", b"\n")
+    ).hexdigest()
     assert report["corpus_sha256"] == before["corpus_sha256"]
+    crlf_copy = tmp_path / "cases_crlf.json"
+    crlf_copy.write_bytes(CORPUS.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    assert evaluate(crlf_copy, AppConfig(db_path=db))["corpus_sha256"] == report["corpus_sha256"]
     assert report["verified_windows"] == sum(r["windows"] for r in report["cases"])
     assert report["by_source"] == before["by_source"]
     assert report["by_technique"] == before["by_technique"]
