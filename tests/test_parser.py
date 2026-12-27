@@ -213,7 +213,7 @@ def test_poisoned_hostname_and_unmatched_line_injection_detection(tmp_path: Path
     assert s2.injection_detected is True
 
 
-def test_mitre_indicators_t1078_003_t1040_and_t1071_001(tmp_path: Path) -> None:
+def test_local_login_sniffing_and_web_ack_indicators(tmp_path: Path) -> None:
     # Verify 2d deterministic indicators for T1078.003 (local system account), T1040 (sniffing), and T1071.001 (web C2)
     log_file = tmp_path / "local_and_sniff.log"
     log_file.write_text(
@@ -238,7 +238,7 @@ def test_mitre_indicators_t1078_003_t1040_and_t1071_001(tmp_path: Path) -> None:
     )
     pcap_windows = parse_pcap_or_tsv(web_tsv, LogSanitizer(), threshold=2)
     assert len(pcap_windows) == 1
-    assert pcap_windows[0].event_breakdown == {"WEB_PROTOCOL_C2_FLOW": 2}
+    assert pcap_windows[0].event_breakdown == {"WEB_PORT_ACK": 2}
 
 
 def test_parse_auth_log_ipless_sudo_uses_unknown_session_ip(tmp_path: Path) -> None:
@@ -412,9 +412,9 @@ def test_sudo_session_ip_is_not_attributed_retroactively_or_across_hosts(tmp_pat
     sanitizer = LogSanitizer()
     windows = parse_auth_log(log_file, sanitizer, threshold=1)
     gc01 = [w for w in windows if sanitizer.resolve_token(w.target_host_token) == "gc-srv01"]
-    assert len(gc01) == 1
-    assert gc01[0].offending_ip_token == "[UNKNOWN_SESSION_IP]"
-    assert gc01[0].event_count == 2
+    assert len(gc01) == 2
+    assert all(w.offending_ip_token == "[UNKNOWN_SESSION_IP]" for w in gc01)
+    assert all(w.event_count == 1 for w in gc01)
 
 
 def test_promiscuous_mode_line_uses_host_session_ip(tmp_path: Path) -> None:
@@ -774,7 +774,7 @@ def test_parse_auth_log_dual_stack_ipv6_ssh_sudo_and_scoped_injection_poisoning(
     log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     sanitizer = LogSanitizer()
-    windows = parse_auth_log(log_file, sanitizer, threshold=5)
+    windows = parse_auth_log(log_file, sanitizer, threshold=5, window_seconds=7200, session_ttl_seconds=3600)
     assert len(windows) == 2
     by_ip = {sanitizer.resolve_token(w.offending_ip_token): w for w in windows}
     assert set(by_ip) == {"2001:db8::42", "2001:db8::99"}
@@ -798,7 +798,7 @@ def test_parse_pcap_tsv_supports_8col_dual_stack_and_tshark_ipv6_fields(
         "tcp.dstport\ttcp.flags.syn\ttcp.flags.ack\n"
     )
     rows = "".join(
-        f"1730777000.{i}\t\t\t2001:0db8::0042\tfd00::10\t{20 + i}\t1\t0\n"
+        f"1730777000.{i:02}\t\t\t2001:0db8::0042\tfd00::10\t{20 + i}\t1\t0\n"
         for i in range(1, 11)
     )
     tsv_text = header + rows
@@ -837,7 +837,7 @@ def test_parse_pcap_tsv_preserves_syn_sample_diversity_after_ack_burst(
         "tcp.flags.syn\ttcp.flags.ack\n"
     )
     ack_rows = "".join(
-        f"1730777000.{i}\t203.0.113.5\t10.0.0.10\t443\t0\t1\n" for i in range(1, 16)
+        f"1730777000.{i:02}\t203.0.113.5\t10.0.0.10\t443\t0\t1\n" for i in range(1, 16)
     )
     syn_rows = "".join(
         f"1730777100.{i}\t203.0.113.5\t10.0.0.10\t{20 + i}\t1\t0\n"
@@ -872,7 +872,7 @@ def test_parse_pcap_tsv_6col_trailing_tabs_and_scoped_injection_poisoning(
     assert len(windows) == 1
     assert windows[0].dst_ports == [22, 443]
     assert windows[0].event_breakdown == {
-        "WEB_PROTOCOL_C2_FLOW": 1,
+        "WEB_PORT_ACK": 1,
         "TCP_SYN_SCAN_PROBE": 1,
     }
 
@@ -922,7 +922,7 @@ def test_parse_pcap_tsv_scans_long_leading_spaces_and_fake_header(tmp_path: Path
 
 def test_parse_pcap_tsv_headerless_8col_ipv4_and_6col_trailing_tabs(tmp_path: Path) -> None:
     rows = "".join(
-        f"1730777000.{i}\t203.0.113.5\t10.0.0.10\t\t\t{20 + i}\t1\t0\n"
+        f"1730777000.{i:02}\t203.0.113.5\t10.0.0.10\t\t\t{20 + i}\t1\t0\n"
         for i in range(1, 4)
     )
     headerless = tmp_path / "headerless_8col.tsv"
@@ -944,7 +944,7 @@ def test_parse_pcap_tsv_headerless_8col_ipv4_and_6col_trailing_tabs(tmp_path: Pa
     )
     six_windows = parse_pcap_or_tsv(six_col, LogSanitizer(), threshold=1)
     assert len(six_windows) == 1
-    assert six_windows[0].event_breakdown == {"WEB_PROTOCOL_C2_FLOW": 1}
+    assert six_windows[0].event_breakdown == {"WEB_PORT_ACK": 1}
 
 
 def test_parse_auth_log_bracketed_ipv6_and_keyboard_interactive_failure(tmp_path: Path) -> None:

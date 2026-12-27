@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import tempfile
 from typing import Protocol, Sequence
 
 from rich.console import Console
@@ -31,6 +32,7 @@ from soc_copilot.parser import parse_auth_log, parse_pcap_or_tsv
 from soc_copilot.policy import (
     build_degraded_assessment,
     build_triage_brief,
+    enforce_evidence,
     format_lock_user_caveat,
 )
 
@@ -66,7 +68,7 @@ def assess_window(
     aborting the batch.
     """
     try:
-        return client.assess_anomaly(window), None
+        return enforce_evidence(window, client.assess_anomaly(window)), None
     except (ValueError, RuntimeError) as exc:
         return build_degraded_assessment(window, str(exc)), str(exc)
 
@@ -94,30 +96,18 @@ def _sanitize_md_prose(value: str) -> str:
 
 
 def _write_private_markdown(path: Path, content: str) -> None:
-    """Write an exported Markdown report with owner-only (0o600) permissions on POSIX."""
+    """Publish only complete reports, with a private temporary file on the same filesystem."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(
-        path,
-        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
-        0o600,
+    report = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", dir=path.parent, delete=False
     )
+    staging = Path(report.name)
     try:
-        if hasattr(os, "fchmod"):
-            try:
-                os.fchmod(fd, 0o600)
-            except OSError:
-                pass
-        else:
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
-        fh = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
-    except Exception:
-        os.close(fd)
-        raise
-    with fh:
-        fh.write(content)
+        with report:
+            report.write(content)
+        os.replace(staging, path)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 def format_markdown_report(
@@ -173,9 +163,10 @@ def format_markdown_report(
 
     for idx, brief in enumerate(briefs, start=1):
         safe_incident_id = _escape_md_cell(brief.incident_id)
-        safe_mitre_id = _escape_md_cell(brief.mitre_attack_id)
-        safe_mitre_name = _escape_md_cell(brief.mitre_name)
-        safe_mitre_tactic = _escape_md_cell(brief.mitre_tactic)
+        safe_mitre_id = _escape_md_cell(brief.mitre_attack_id or "")
+        safe_mitre_name = _escape_md_cell(brief.mitre_name or "")
+        safe_mitre_tactic = _escape_md_cell(brief.mitre_tactic or "")
+        heading = f"{safe_mitre_id}: {safe_mitre_name}" if safe_mitre_id else "Insufficient evidence"
         safe_confidence = _escape_md_cell(brief.confidence)
         safe_target_token = _escape_md_cell(brief.target_token)
         safe_resolved_target = _escape_md_cell(brief.resolved_target)
@@ -184,7 +175,7 @@ def format_markdown_report(
         safe_cmd = brief.ufw_remediation_command.replace("```", "'''")
         lines.extend(
             [
-                f"## Incident `{safe_incident_id}` — {safe_mitre_id}: {safe_mitre_name}",
+                f"## Incident `{safe_incident_id}` — {heading}",
                 "",
             ]
         )
@@ -214,10 +205,16 @@ def format_markdown_report(
         ]
         if audit_row_ids is not None and idx - 1 < len(audit_row_ids):
             table_lines.append(f"| **Audit Row ID** | `{audit_row_ids[idx - 1]}` |")
-        table_lines.extend(
-            [
+        table_lines.append(f"| **Disposition** | `{brief.disposition}` |")
+        if brief.first_seen:
+            table_lines.append(f"| **Observation interval** | {_escape_md_cell(_interval(brief))} |")
+        if brief.mitre_attack_id:
+            table_lines.extend([
                 f"| **MITRE ATT&CK ID** | [`{safe_mitre_id}`]({brief.mitre_url}) — {safe_mitre_name} |",
                 f"| **Tactic** | {safe_mitre_tactic} |",
+            ])
+        table_lines.extend(
+            [
                 f"| **Severity Score** | **{brief.severity_score}/10** (Confidence: {safe_confidence}) |",
                 f"| **Correlated Events** | {brief.event_count} |",
                 f"| **Target (Token -> Local Resolution)** | `{safe_target_token}` -> `{safe_resolved_target}` |",
@@ -267,6 +264,11 @@ def format_markdown_report(
     return "\n".join(lines)
 
 
+def _interval(brief: TriageBrief) -> str:
+    basis = "synthetic year for BSD syslog" if brief.synthetic_year else "UTC"
+    return f"{brief.first_seen} to {brief.last_seen} ({basis}, window {brief.window_seconds}s)"
+
+
 def render_rich_brief(brief: TriageBrief, out_console: Console = console) -> None:
     """Render a TriageBrief to the terminal using Rich panels and tables."""
     if brief.log_injection_alert:
@@ -285,11 +287,15 @@ def render_rich_brief(brief: TriageBrief, out_console: Console = console) -> Non
     )
     table.add_column("Field", style="bold")
     table.add_column("Value", overflow="fold")
-    table.add_row(
-        "MITRE ATT&CK",
-        escape(f"{brief.mitre_attack_id} - {brief.mitre_name} ({brief.mitre_tactic})"),
-    )
-    table.add_row("MITRE Reference", escape(brief.mitre_url))
+    table.add_row("Disposition", brief.disposition)
+    if brief.first_seen:
+        table.add_row("Observation interval", escape(_interval(brief)))
+    if brief.mitre_attack_id:
+        table.add_row(
+            "MITRE ATT&CK",
+            escape(f"{brief.mitre_attack_id} - {brief.mitre_name} ({brief.mitre_tactic})"),
+        )
+        table.add_row("MITRE Reference", escape(brief.mitre_url or ""))
     table.add_row("Severity", escape(f"{brief.severity_score}/10 (Confidence: {brief.confidence})"))
     table.add_row("Event Count", str(brief.event_count))
     table.add_row("Recommended Action", escape(brief.recommended_action))
@@ -317,11 +323,29 @@ def _normalize_paths(item: Path | str | Sequence[Path | str] | None) -> list[Pat
     return [Path(p) for p in item]
 
 
+def _check_report_path(report: Path, db_path: Path, inputs: Sequence[Path]) -> None:
+    """Reject report destinations that alias source evidence or SQLite storage."""
+    if report.is_symlink():
+        raise ValueError("Report destination must not be a symbolic link")
+    protected = list(inputs)
+    for path in inputs:
+        if path.suffix.lower() in {".pcap", ".pcapng"}:
+            protected.extend((path.with_suffix(".tsv"), path.with_name(f"{path.stem}_tshark.tsv")))
+    for db in {db_path, db_path.resolve()}:
+        protected.extend(Path(f"{db}{suffix}") for suffix in ("", "-wal", "-shm", "-journal"))
+    destination = report.resolve()
+    for path in protected:
+        if destination == path.resolve() or (report.exists() and path.exists() and report.samefile(path)):
+            raise ValueError("Report destination conflicts with an input or the audit database")
+
+
 def run_pipeline(
     *,
     auth_log: Path | str | Sequence[Path | str] | None = None,
     pcap: Path | str | Sequence[Path | str] | None = None,
     threshold: int | None = None,
+    window_seconds: int | None = None,
+    session_ttl_seconds: int | None = None,
     escalate_threshold: int | None = None,
     dry_run: bool = False,
     export_md: Path | str | None = None,
@@ -331,9 +355,22 @@ def run_pipeline(
     out_console: Console = console,
 ) -> tuple[list[AnomalyWindow], list[TriageBrief], LogSanitizer]:
     """Execute the end-to-end parsing, sanitization, LLM triage, and SQLite audit pipeline."""
-    if threshold is not None and (isinstance(threshold, bool) or threshold < 1):
-        raise ValueError("threshold must be >= 1")
+    if threshold is not None and (type(threshold) is not int or not 1 <= threshold <= 10000):
+        raise ValueError("threshold must be >= 1 and <= 10000 (integer)")
+    if escalate_threshold is not None and (
+        type(escalate_threshold) is not int or not 1 <= escalate_threshold <= 10
+    ):
+        raise ValueError("escalate_threshold must be an integer between 1 and 10")
     cfg = config if config is not None else load_config()
+    if window_seconds is not None:
+        cfg = replace(cfg, window_seconds=window_seconds)
+    if session_ttl_seconds is not None:
+        cfg = replace(cfg, session_ttl_seconds=session_ttl_seconds)
+    auth_paths = _normalize_paths(auth_log)
+    pcap_paths = _normalize_paths(pcap)
+    if export_md is not None:
+        db_path = db_logger.db_path if db_logger is not None else cfg.db_path
+        _check_report_path(Path(export_md), Path(db_path), auth_paths + pcap_paths)
     sanitizer = LogSanitizer()
     windows: list[AnomalyWindow] = []
 
@@ -362,10 +399,15 @@ def run_pipeline(
             ),
         )
 
-    for log_path in _normalize_paths(auth_log):
-        windows.extend(parse_auth_log(log_path, sanitizer, threshold=auth_thresh))
-    for pcap_path in _normalize_paths(pcap):
-        windows.extend(parse_pcap_or_tsv(pcap_path, sanitizer, threshold=pcap_thresh))
+    for log_path in auth_paths:
+        windows.extend(parse_auth_log(
+            log_path, sanitizer, threshold=auth_thresh, window_seconds=cfg.window_seconds,
+            session_ttl_seconds=cfg.session_ttl_seconds,
+        ))
+    for pcap_path in pcap_paths:
+        windows.extend(parse_pcap_or_tsv(
+            pcap_path, sanitizer, threshold=pcap_thresh, window_seconds=cfg.window_seconds,
+        ))
 
     if dry_run:
         for idx, win in enumerate(windows, start=1):
@@ -401,14 +443,13 @@ def run_pipeline(
     for idx, win in enumerate(windows, start=1):
         incident_id = f"SOC-{idx:03d}"
         assessment, degraded_reason = assess_window(client, win)
-        is_degraded = bool(degraded_reason)
+        is_degraded = degraded_reason is not None
         brief = build_triage_brief(
             win,
             assessment,
             sanitizer,
             incident_id=incident_id,
-            # A degraded assessment must never be auto-escalated into active containment.
-            escalate_threshold=None if is_degraded else eff_escalate,
+            escalate_threshold=eff_escalate,
             degraded_inference=is_degraded,
         )
         if is_degraded:
@@ -418,7 +459,8 @@ def run_pipeline(
         audit_records.append((win, brief))
         briefs.append(brief)
 
-    audit_row_ids = logger.record_triage_run(sanitizer.token_to_real, audit_records)
+    audit_run_id = logger.claim_run_id()
+    audit_row_ids = logger.record_triage_run(sanitizer.token_to_real, audit_records, run_id=audit_run_id)
 
     for incident_id, degraded_reason in degraded_panels:
         out_console.print(
@@ -442,7 +484,7 @@ def run_pipeline(
 
     _export_markdown(
         briefs,
-        audit_run_id=logger.run_id,
+        audit_run_id=audit_run_id,
         audit_row_ids=audit_row_ids,
     )
 
@@ -467,6 +509,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         nargs="+",
         help="Path(s) to static tshark .tsv, .pcap, or .pcapng file(s)",
     )
+    parser.add_argument("--window-seconds", type=int, help="Detection window in seconds (default 300)")
+    parser.add_argument("--session-ttl-seconds", type=int, help="SSH attribution lifetime in seconds (default 1800)")
     parser.add_argument("--threshold", type=int, help="Minimum event count threshold")
     parser.add_argument(
         "--escalate-threshold",
@@ -501,6 +545,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             or args.pcap
             or args.dry_run
             or args.export_md
+            or args.window_seconds is not None
+            or args.session_ttl_seconds is not None
             or args.threshold is not None
             or args.escalate_threshold is not None
             or args.model is not None
@@ -508,6 +554,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             parser.error("--verify-audit cannot be combined with triage input/export flags.")
     elif not args.auth_log and not args.pcap:
         parser.error("Provide at least one input via --auth-log or --pcap.")
+    if args.window_seconds is not None and not 1 <= args.window_seconds <= 86400:
+        parser.error("--window-seconds must be between 1 and 86400.")
+    if args.session_ttl_seconds is not None and not 1 <= args.session_ttl_seconds <= 604800:
+        parser.error("--session-ttl-seconds must be between 1 and 604800.")
     if args.threshold is not None and not (1 <= args.threshold <= 10000):
         parser.error("--threshold must be between 1 and 10000.")
     if args.escalate_threshold is not None and not (1 <= args.escalate_threshold <= 10):
@@ -539,6 +589,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             auth_log=args.auth_log,
             pcap=args.pcap,
             threshold=args.threshold,
+            window_seconds=args.window_seconds,
+            session_ttl_seconds=args.session_ttl_seconds,
             dry_run=args.dry_run,
             export_md=args.export_md,
             config=cfg,

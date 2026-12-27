@@ -22,6 +22,7 @@ _SI12_DETAIL_KEYS = {
     "target_token",
     "recommended_action",
     "tokenized_remediation_command",
+    "disposition",
     "mitre_attack_id",
     "mitre_name",
     "confidence",
@@ -29,6 +30,64 @@ _SI12_DETAIL_KEYS = {
     "log_injection_alert",
     "degraded_inference",
 }
+
+
+def test_replace_cannot_overwrite_audit_or_vault_rows(tmp_path: Path) -> None:
+    db = tmp_path / "replace.db"
+    logger = AuditLogger(db, run_id="original")
+    logger.save_token_mappings({"[USER_1]": "alice"})
+    _log_sample_event(logger, "original")
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("PRAGMA recursive_triggers=OFF")
+        for statement in (
+            "REPLACE INTO audit_events SELECT * FROM audit_events WHERE id=1",
+            "REPLACE INTO token_vault VALUES ('original', '[USER_1]', 'bob', 'now')",
+            "REPLACE INTO token_vault(rowid, run_id, token, real_value, updated_at) "
+            "VALUES (1, 'other', '[USER_2]', 'bob', 'now')",
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="AU-9"):
+                conn.execute(statement)
+    assert logger.resolve_audit_token("[USER_1]") == "alice"
+    assert AuditLogger.verify_database(db).ok
+
+
+@pytest.mark.parametrize("name,operation", [
+    ("prevent_audit_events_update", "UPDATE"),
+    ("prevent_audit_events_replace", "INSERT"),
+])
+def test_disabled_guard_rejected_on_init_and_subsequent_writes(
+    tmp_path: Path, name: str, operation: str
+) -> None:
+    db = tmp_path / "disabled.db"
+    logger = AuditLogger(db)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(f"DROP TRIGGER {name}")
+        conn.execute(
+            f"CREATE TRIGGER {name} BEFORE {operation} ON audit_events WHEN 0 "
+            "BEGIN SELECT RAISE(ABORT, 'disabled'); END"
+        )
+    assert not AuditLogger.verify_database(db).ok
+    with pytest.raises(ValueError, match="invalid AU-9"):
+        AuditLogger(db)
+    with pytest.raises(ValueError, match="invalid AU-9"):
+        _log_sample_event(logger, "rejected")
+    with pytest.raises(ValueError, match="invalid AU-9"):
+        logger.record_triage_run({"[USER_1]": "alice"}, [])
+    assert logger.fetch_recent_events() == []
+    assert logger.resolve_audit_token("[USER_1]") is None
+
+
+def test_existing_audit_upgrades_without_rewriting_rows(tmp_path: Path) -> None:
+    db = tmp_path / "prior.db"
+    logger = AuditLogger(db)
+    _log_sample_event(logger, "kept")
+    before = logger.fetch_recent_events()
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("DROP TRIGGER prevent_audit_events_replace")
+        conn.execute("DROP TRIGGER prevent_token_vault_replace")
+    assert not AuditLogger.verify_database(db).ok
+    assert AuditLogger(db).fetch_recent_events() == before
+    assert AuditLogger.verify_database(db).ok
 
 
 def test_audit_logger_creates_table_and_logs_event(tmp_path: Path) -> None:
@@ -769,22 +828,9 @@ def test_verify_database_schema_error_does_not_retry_immutable_or_append_wal_hin
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     target_db = tmp_path / "real_audit.db"
+    AuditLogger(target_db)
     with closing(sqlite3.connect(target_db)) as conn, conn:
-        conn.execute("CREATE TABLE audit_events (id INTEGER PRIMARY KEY)")
-        conn.execute(
-            "CREATE TABLE token_vault (run_id TEXT, token TEXT, real_value TEXT, updated_at TEXT)"
-        )
-        for trigger_sql in (
-            "CREATE TRIGGER prevent_audit_events_update BEFORE UPDATE ON audit_events "
-            "BEGIN SELECT RAISE(ABORT, 'AU-9 violation'); END;",
-            "CREATE TRIGGER prevent_audit_events_delete BEFORE DELETE ON audit_events "
-            "BEGIN SELECT RAISE(ABORT, 'AU-9 violation'); END;",
-            "CREATE TRIGGER prevent_token_vault_update BEFORE UPDATE ON token_vault "
-            "BEGIN SELECT RAISE(ABORT, 'AU-9 violation'); END;",
-            "CREATE TRIGGER prevent_token_vault_delete BEFORE DELETE ON token_vault "
-            "BEGIN SELECT RAISE(ABORT, 'AU-9 violation'); END;",
-        ):
-            conn.execute(trigger_sql)
+        conn.execute("ALTER TABLE audit_events RENAME COLUMN event_type TO old_event_type")
 
     Path(f"{target_db}-wal").write_bytes(b"uncheckpointed")
     link_path = tmp_path / "link_audit.db"
@@ -880,21 +926,8 @@ def _create_audit_stub(
             )
             """
         )
-        for trigger_name, table_name, operation in (
-            ("prevent_audit_events_update", "audit_events", "UPDATE"),
-            ("prevent_audit_events_delete", "audit_events", "DELETE"),
-            ("prevent_token_vault_update", "token_vault", "UPDATE"),
-            ("prevent_token_vault_delete", "token_vault", "DELETE"),
-        ):
-            conn.execute(
-                f"""
-                CREATE TRIGGER {trigger_name}
-                BEFORE {operation} ON {table_name}
-                BEGIN
-                    SELECT RAISE(ABORT, 'AU-9 violation: {table_name} records are append-only and immutable');
-                END;
-                """
-            )
+    # Install the current guards while preserving the deliberately atypical columns.
+    AuditLogger(db_file)
 
 
 def test_verify_database_rejects_trigger_spoofs_on_correct_table(tmp_path: Path) -> None:

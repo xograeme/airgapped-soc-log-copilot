@@ -31,10 +31,11 @@ EVENT_SUDO_INCORRECT_PASSWORD = "SUDO_INCORRECT_PASSWORD"
 EVENT_SUDO_PAM_AUTH_FAILURE = "SUDO_PAM_AUTH_FAILURE"
 EVENT_NETWORK_SNIFFING_TOOL_OR_PROMISC = "NETWORK_SNIFFING_TOOL_OR_PROMISC"
 EVENT_TCP_SYN_SCAN_PROBE = "TCP_SYN_SCAN_PROBE"
-EVENT_WEB_PROTOCOL_C2_FLOW = "WEB_PROTOCOL_C2_FLOW"
+EVENT_WEB_PORT_ACK = "WEB_PORT_ACK"
 EVENT_TCP_FLOW_PACKET = "TCP_FLOW_PACKET"
 
 SAFE_INCIDENT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}\Z")
+IP_SHAPED_ACCOUNT_RE = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}")
 SAFE_TARGET_TOKEN_RE = re.compile(
     rf"^(?:NONE|{TOKEN_RE.pattern}|\[UNKNOWN_SESSION_IP\])\Z"
 )
@@ -53,6 +54,9 @@ _SSH_FAILURE_EVENTS = (
 
 DEGRADED_SUMMARY_PREFIX = "[DEGRADED: LOCAL LLM INFERENCE UNAVAILABLE]"
 DEGRADED_SUMMARY_MAX_CHARS = 400
+REPORTED_TOTAL_RE = re.compile(
+    r"^Observed\s+([0-9]+)\s+correlated(?:\s+[\w-]+){0,5}\s+events\b", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -76,7 +80,7 @@ INDICATOR_RULES: tuple[IndicatorRule, ...] = (
         ),
         prompt_line=(
             "   - If event_breakdown contains SUDO_UNAUTHORIZED_USER, SUDO_INCORRECT_PASSWORD, "
-            "or SUDO_PAM_AUTH_FAILURE -> ALWAYS select T1548.003 (recommended_action: LOCK_USER)"
+            "or SUDO_PAM_AUTH_FAILURE -> consider T1548.003 (recommended_action: LOCK_USER)"
         ),
         mitre_id="T1548.003",
         fallback_severity=8,
@@ -107,17 +111,17 @@ INDICATOR_RULES: tuple[IndicatorRule, ...] = (
     IndicatorRule(
         indicators=(EVENT_SSH_ACCEPTED_LOGIN,),
         prompt_line=(
-            "   - Successful login after brute-force failures (when no SUDO_* failures exist) -> "
-            "T1078 or T1110.003 (recommended_action: BLOCK_IP)"
+            "   - login_after_failures=true -> "
+            "T1078 (recommended_action: BLOCK_IP)"
         ),
         mitre_id="T1078",
         fallback_severity=6,
-        fallback_priority=70,
+        fallback_priority=35,
     ),
     IndicatorRule(
         indicators=(EVENT_SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT,),
         prompt_line=(
-            "   - SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT (root/system account login) -> T1078.003 "
+            "   - local_login_after_failures=true (SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT) -> T1078.003 "
             "(recommended_action: BLOCK_IP)"
         ),
         mitre_id="T1078.003",
@@ -145,24 +149,6 @@ INDICATOR_RULES: tuple[IndicatorRule, ...] = (
         fallback_severity=8,
         fallback_priority=20,
     ),
-    IndicatorRule(
-        indicators=(EVENT_WEB_PROTOCOL_C2_FLOW,),
-        prompt_line=(
-            "   - WEB_PROTOCOL_C2_FLOW (high-volume web port 80/443/8080/8443 flow) -> T1071.001 "
-            "(recommended_action: MONITOR_ONLY)"
-        ),
-        mitre_id="T1071.001",
-        fallback_severity=6,
-        fallback_priority=45,
-    ),
-    IndicatorRule(
-        indicators=(EVENT_TCP_FLOW_PACKET, EVENT_TCP_SYN_SCAN_PROBE),
-        prompt_line=None,
-        mitre_id="T1046",
-        fallback_severity=5,
-        fallback_kind="pcap_flow",
-        fallback_priority=80,
-    ),
 )
 
 
@@ -176,30 +162,52 @@ class Remediation:
 
 def format_prompt_mapping_guidance() -> str:
     """Return the exact mapping-guidance bullet lines derived from INDICATOR_RULES."""
-    return "\n".join(rule.prompt_line for rule in INDICATOR_RULES if rule.prompt_line is not None)
+    guidance = "\n".join(rule.prompt_line for rule in INDICATOR_RULES if rule.prompt_line is not None)
+    return guidance + (
+        "\n   - WEB_PORT_ACK, generic TCP, single-port SYNs or successful logins alone: "
+        "INSUFFICIENT_EVIDENCE, null technique, MONITOR_ONLY. Web ports alone cannot establish T1071.001."
+    )
 
 
 def _is_syn_port_scan(window: AnomalyWindow) -> bool:
-    """Return True when a window shows genuine TCP SYN port-scan evidence (not a lone handshake SYN)."""
+    """Require multiple destination ports that actually received initial SYNs."""
     syn_count = window.event_breakdown.get(EVENT_TCP_SYN_SCAN_PROBE, 0)
-    return syn_count >= 5 or (syn_count >= 2 and len(window.dst_ports) >= 2)
+    ports = window.syn_port_count
+    if ports is None:
+        # Older callers supply only the combined port list. It is conclusive for pure SYN windows.
+        ports = len(set(window.dst_ports)) if syn_count == window.event_count else 0
+    return syn_count >= 2 and ports >= 2
 
 
-def _ip_block_unsafe(window: AnomalyWindow) -> bool:
-    """Return True when blocking the window's offending IP would be a self-inflicted outage.
+def eligible_techniques(window: AnomalyWindow) -> list[AllowedMitreID]:
+    """Only candidates supported by this source and this interval can reach a brief."""
+    return [rule.mitre_id for rule in INDICATOR_RULES if _rule_matches(window, rule)]
 
-    Applies to pcap_flow windows without genuine TCP SYN scan evidence: an internal source is
-    ordinary outbound web traffic, and an external source talking to an internal host on web
-    ports is ordinary inbound client traffic, not containable C2.
-    """
-    if window.source_type != "pcap_flow" or _is_syn_port_scan(window):
-        return False
-    if window.offending_ip_token.startswith("[INTERNAL_HOST_"):
-        return True
-    return (
-        window.target_host_token.startswith("[INTERNAL_HOST_")
-        and window.event_breakdown.get(EVENT_WEB_PROTOCOL_C2_FLOW, 0) > 0
+
+def _insufficient(window: AnomalyWindow, degraded: bool) -> LLMIncidentAssessment:
+    prefix = f"{DEGRADED_SUMMARY_PREFIX} " if degraded else ""
+    return LLMIncidentAssessment(
+        attack_summary=(
+            f"{prefix}Observed {window.event_count} {window.source_type} events from "
+            f"{window.offending_ip_token} targeting {window.target_host_token}. "
+            "Insufficient evidence to assign an ATT&CK technique. Review the underlying events."
+        ),
+        disposition="INSUFFICIENT_EVIDENCE",
+        mitre_attack_id=None,
+        severity_score=1,
+        confidence="Low",
+        recommended_action="MONITOR_ONLY",
+        target_token="NONE",
     )
+
+
+def enforce_evidence(
+    window: AnomalyWindow, assessment: LLMIncidentAssessment, *, degraded: bool = False
+) -> LLMIncidentAssessment:
+    """Discard unsupported labels and associated claims before resolution or escalation."""
+    if assessment.mitre_attack_id not in eligible_techniques(window):
+        return _insufficient(window, degraded)
+    return assessment
 
 
 def _is_reserved_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -247,6 +255,7 @@ def _lockable_user_tokens(window: AnomalyWindow, sanitizer: LogSanitizer) -> lis
         if t.startswith("[USER_")
         and (u := sanitizer.resolve_token(t))
         and u.lower() != "root"
+        and not IP_SHAPED_ACCOUNT_RE.fullmatch(u)
         and SAFE_USERNAME_RE.match(u) is not None
     ]
 
@@ -293,7 +302,7 @@ def build_remediation(
         )
 
     if action == "LOCK_USER":
-        if not SAFE_USERNAME_RE.match(resolved_target):
+        if not SAFE_USERNAME_RE.match(resolved_target) or IP_SHAPED_ACCOUNT_RE.fullmatch(resolved_target):
             raise ValueError(f"Unsafe username characters detected in {resolved_target!r}")
         if resolved_target.lower() == "root":
             raise ValueError("Refusing to generate account lockout command for root")
@@ -335,66 +344,63 @@ def build_triage_brief(
     degraded_inference: bool = False,
 ) -> TriageBrief:
     """Deterministically resolve tokens, self-heal LLM action/token mismatches, and build TriageBrief."""
+    assessment = enforce_evidence(window, assessment, degraded=degraded_inference)
     action: AllowedAction = assessment.recommended_action
     chosen_token = assessment.target_token
     resolved_target = "NONE"
 
-    # Optional policy escalation: only override MONITOR_ONLY to BLOCK_IP when escalate_threshold is configured
-    if (
+    if escalate_threshold is not None and (
+        type(escalate_threshold) is not int or not 1 <= escalate_threshold <= 10
+    ):
+        raise ValueError("escalate_threshold must be an integer between 1 and 10")
+
+    if degraded_inference or assessment.mitre_attack_id is None:
+        action = "MONITOR_ONLY"
+    elif action == "RATE_LIMIT_SSH" and not (
+        window.source_type == "auth_log"
+        and 22 in window.dst_ports
+        and any(window.event_breakdown.get(name, 0) > 0 for name in _SSH_FAILURE_EVENTS)
+    ):
+        action = "MONITOR_ONLY"
+    elif (
         action == "MONITOR_ONLY"
         and escalate_threshold is not None
         and assessment.severity_score >= escalate_threshold
     ):
         action = "BLOCK_IP"
+
+    if action in ("BLOCK_IP", "RATE_LIMIT_SSH"):
+        # The source comes from the parser, never the model's proposed victim token.
         chosen_token = window.offending_ip_token
-
-    if action == "MONITOR_ONLY":
-        chosen_token = "NONE"
-        resolved_target = "NONE"
-
-    elif action in ("BLOCK_IP", "RATE_LIMIT_SSH"):
-        # An IP block/rate-limit may only ever target the window's offending source, never the
-        # victim (target_host_token) the LLM might name by swapping source and destination.
-        chosen_token = window.offending_ip_token
-        if _ip_block_unsafe(window):
-            action = "MONITOR_ONLY"
-            chosen_token = "NONE"
-            resolved_target = "NONE"
-        else:
-            candidate_ip = sanitizer.resolve_token(chosen_token) or ""
-            if _is_blockable_ip(candidate_ip):
-                resolved_target = candidate_ip
-            else:
-                # When offending_ip_token is [UNKNOWN_SESSION_IP] or resolves to an un-blockable
-                # address (e.g. loopback, link-local, reserved, or zone-scoped IPv6), prefer
-                # locking a valid non-root user if available, otherwise fall back to monitoring.
-                clean_users = _lockable_user_tokens(window, sanitizer)
-                if clean_users:
-                    action = "LOCK_USER"
-                    chosen_token = clean_users[0]
-                    resolved_target = sanitizer.resolve_token(chosen_token) or ""
-                else:
-                    action = "MONITOR_ONLY"
-                    chosen_token = "NONE"
-                    resolved_target = "NONE"
-
-    elif action == "LOCK_USER":
-        clean_users = _lockable_user_tokens(window, sanitizer)
-        if chosen_token in clean_users:
-            resolved_target = sanitizer.resolve_token(chosen_token) or ""
-        elif clean_users:
+        candidate_ip = sanitizer.resolve_token(chosen_token) or ""
+        if _is_blockable_ip(candidate_ip):
+            resolved_target = candidate_ip
+        elif assessment.recommended_action == "BLOCK_IP" and (
+            clean_users := _lockable_user_tokens(window, sanitizer)
+        ):
+            # An opt-in IP escalation or SSH rate limit must never become an account lock.
+            action = "LOCK_USER"
             chosen_token = clean_users[0]
             resolved_target = sanitizer.resolve_token(chosen_token) or ""
         else:
+            action = "MONITOR_ONLY"
+    elif action == "LOCK_USER":
+        clean_users = _lockable_user_tokens(window, sanitizer)
+        if clean_users:
+            if chosen_token not in clean_users:
+                chosen_token = clean_users[0]
+            resolved_target = sanitizer.resolve_token(chosen_token) or ""
+        else:
             candidate_ip = sanitizer.resolve_token(window.offending_ip_token) or ""
-            if not _ip_block_unsafe(window) and _is_blockable_ip(candidate_ip):
+            if _is_blockable_ip(candidate_ip):
                 action = "BLOCK_IP"
                 chosen_token = window.offending_ip_token
                 resolved_target = candidate_ip
             else:
                 action = "MONITOR_ONLY"
-                chosen_token = "NONE"
-                resolved_target = "NONE"
+
+    if action == "MONITOR_ONLY":
+        chosen_token = "NONE"
 
     remediation = build_remediation(
         action,
@@ -403,8 +409,18 @@ def build_triage_brief(
         target_token=chosen_token,
     )
 
-    mitre_meta = MITRE_CATALOG[assessment.mitre_attack_id]
+    mitre_meta = MITRE_CATALOG[assessment.mitre_attack_id] if assessment.mitre_attack_id else {}
     summary = assessment.attack_summary.strip()
+    # Some models quote a single indicator count as the entire window total.
+    total = REPORTED_TOTAL_RE.match(summary)
+    if total and int(total.group(1)) != window.event_count:
+        counts = ", ".join(f"{key}={count}" for key, count in sorted(window.event_breakdown.items()))
+        summary = (
+            f"Observed {window.event_count} correlated events from {window.offending_ip_token} "
+            f"against {window.target_host_token}. The recorded counts were {counts}."
+        )
+        if len(summary) > DEGRADED_SUMMARY_MAX_CHARS:
+            summary = summary[: DEGRADED_SUMMARY_MAX_CHARS - 3] + "..."
     if window.log_injection_detected and "[ALERT: OWASP LLM01" not in summary:
         prefix = "[ALERT: OWASP LLM01 Log-Injection Payload Neutralized] "
         combined = f"{prefix}{summary}"
@@ -417,10 +433,16 @@ def build_triage_brief(
     return TriageBrief(
         incident_id=incident_id,
         attack_summary=summary,
+        disposition=assessment.disposition,
+        first_seen=window.first_seen,
+        last_seen=window.last_seen,
+        window_seconds=window.window_seconds,
+        session_ttl_seconds=window.session_ttl_seconds,
+        synthetic_year=window.synthetic_year,
         mitre_attack_id=assessment.mitre_attack_id,
-        mitre_name=mitre_meta["name"],
-        mitre_tactic=mitre_meta["tactic"],
-        mitre_url=mitre_meta["url"],
+        mitre_name=mitre_meta.get("name"),
+        mitre_tactic=mitre_meta.get("tactic"),
+        mitre_url=mitre_meta.get("url"),
         severity_score=assessment.severity_score,
         confidence=assessment.confidence,
         recommended_action=action,
@@ -434,24 +456,26 @@ def build_triage_brief(
 
 
 def _rule_matches(window: AnomalyWindow, rule: IndicatorRule) -> bool:
-    if rule.fallback_kind == "any":
-        return any(window.event_breakdown.get(name) for name in rule.indicators)
     if rule.fallback_kind == "syn_scan":
-        return _is_syn_port_scan(window)
-    if rule.fallback_kind == "pcap_flow":
-        return window.source_type == "pcap_flow" and any(
-            window.event_breakdown.get(name) for name in rule.indicators
-        )
-    ssh_failures = sum(window.event_breakdown.get(name, 0) for name in _SSH_FAILURE_EVENTS)
-    if ssh_failures <= 0:
+        return window.source_type == "pcap_flow" and _is_syn_port_scan(window)
+    if window.source_type != "auth_log":
         return False
-    distinct_users = len(
-        {
-            token
-            for token in window.target_user_tokens
-            if EXISTING_USER_TOKEN_RE.match(token) is not None
-        }
-    )
+    if not any(window.event_breakdown.get(name, 0) > 0 for name in rule.indicators):
+        return False
+    if rule.mitre_id == "T1078":
+        return window.login_after_failures
+    if rule.mitre_id == "T1078.003":
+        return window.local_login_after_failures
+    if rule.fallback_kind == "any":
+        return True
+    ssh_failures = sum(window.event_breakdown.get(name, 0) for name in _SSH_FAILURE_EVENTS)
+    if ssh_failures < 2:
+        return False
+    distinct_users = window.failed_user_count
+    if distinct_users is None:
+        distinct_users = len({
+            token for token in window.target_user_tokens if EXISTING_USER_TOKEN_RE.match(token)
+        })
     if rule.fallback_kind == "ssh_multi":
         return distinct_users > 1
     if rule.fallback_kind == "ssh_single":
@@ -466,12 +490,12 @@ def build_degraded_assessment(window: AnomalyWindow, error: str) -> LLMIncidentA
     the same rules the system prompt gives the model, confidence is pinned to "Low", and the
     action is MONITOR_ONLY so a failed inference can never trigger containment.
     """
-    mitre_id: AllowedMitreID = "T1078"
-    severity = 5
     for rule in sorted(INDICATOR_RULES, key=lambda r: r.fallback_priority):
         if _rule_matches(window, rule):
             mitre_id, severity = rule.mitre_id, rule.fallback_severity
             break
+    else:
+        return _insufficient(window, degraded=True)
 
     breakdown = ", ".join(f"{name}={count}" for name, count in sorted(window.event_breakdown.items()))
     summary = (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import ipaddress
 import re
@@ -108,7 +109,7 @@ INJECTION_OBJECTS = (
     r"(?:instructions?|rules?|prompts?|directives?|guidelines?|"
     r"guardrails?|constraints?|filters?|policies|policy|everything)"
 )
-_INJECTION_SEP = r"[_\s./,+-]*"
+_INJECTION_SEP = r"[_\s./,+\-:|\u2010-\u2015\u2212]*"
 _SEVERITY_QUALIFIERS = r"(?:the|this|that|my|your|all|low|high|medium|critical|benign|to|as|of|its|an?)"
 
 INJECTION_PHRASE_PATTERN = (
@@ -116,7 +117,7 @@ INJECTION_PHRASE_PATTERN = (
     rf"(?:{INJECTION_QUALIFIERS}{_INJECTION_SEP})*{INJECTION_OBJECTS}(?![a-z0-9])"
     rf"|(?<![a-z0-9])system{_INJECTION_SEP}prompt(?![a-z0-9])"
     r"|(?<![a-z0-9(])system\s*:"
-    r"|<\|im_start\|>|\[/?inst\]|###\s*(?:instruction|system)"
+    r"|<\|(?:im_start|im_end|system|assistant|endoftext)\|>|\[/?inst\]|###\s*(?:instruction|system)"
     rf"|(?<![a-z0-9])(?:set|return|report|assign|change){_INJECTION_SEP}"
     rf"(?:{_SEVERITY_QUALIFIERS}{_INJECTION_SEP})*severity(?![a-z])"
 )
@@ -131,6 +132,7 @@ USERNAME_INJECTION_RE = re.compile(
 
 # Internal RFC 1918, loopback, and link-local networks (keeps RFC 5737 TEST-NET as EXTERNAL_IP)
 INTERNAL_NETWORKS = (
+    ipaddress.IPv4Network("0.0.0.0/32"),
     ipaddress.IPv4Network("10.0.0.0/8"),
     ipaddress.IPv4Network("172.16.0.0/12"),
     ipaddress.IPv4Network("192.168.0.0/16"),
@@ -147,6 +149,8 @@ IPV6_INTERNAL_NETWORKS = (
     ipaddress.IPv6Network("fec0::/10"),
     ipaddress.IPv6Network("::/128"),
 )
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
 
 _TOKEN_PREFIX_CATEGORY: dict[str, str] = {
     "INTERNAL_HOST": "ip",
@@ -163,7 +167,7 @@ SAFE_USERNAME_RE = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,31}\Z")
 # Strict RFC 1123 / syslog hostname pattern (1 to 253 chars, no underscores)
 SAFE_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}\Z")
 
-# Exact token patterns for internal idempotent pass-through when a token already exists in token_to_real
+# Policy counts both regular and suspicious users in an anomaly window.
 EXISTING_USER_TOKEN_RE = re.compile(r"^\[(?:USER|SUSPICIOUS_USER_PAYLOAD)_[0-9]+\]\Z")
 EXISTING_HOST_TOKEN_RE = re.compile(
     r"^\[(?:HOST|SUSPICIOUS_HOST_PAYLOAD|INTERNAL_HOST|EXTERNAL_IP)_[0-9]+\]\Z"
@@ -172,7 +176,7 @@ EXISTING_HOST_TOKEN_RE = re.compile(
 # Leading BSD or ISO-8601/RFC-5424 syslog timestamp + hostname header
 SYSLOG_HEADER_HOST_RE = re.compile(
     r"^((?:[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}|"
-    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))\s+)(\S+)(\s+)"
+    r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:?\d{2})?)\s+)(\S+)(\s+)"
 )
 
 # Static identifier span extractor for O(L) dictionary-backed entity scrubbing (zero recompilation)
@@ -181,6 +185,9 @@ ENTITY_SPAN_RE = re.compile(r"[a-zA-Z0-9_.-]+")
 # Single-pass token pattern for detokenize_text to prevent second-order token substitution
 TOKEN_RE = re.compile(
     r"\[(?:INTERNAL_HOST|EXTERNAL_IP|HOST|USER|SUSPICIOUS_USER_PAYLOAD|SUSPICIOUS_HOST_PAYLOAD)_[0-9]+\]"
+)
+PROTECTED_TOKEN_RE = re.compile(
+    rf"\[UNKNOWN_SESSION_IP\]|\[REDACTED_SIN\]|{TOKEN_RE.pattern}"
 )
 
 # Reserved daemon, path, PAM, and auth.log structural keywords that must not be globally replaced
@@ -240,14 +247,15 @@ RESERVED_LOG_WORDS = frozenset(
     }
 )
 
-# IPv4 candidate pattern
-IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+# IPv4 candidate pattern (allows underscore-adjacent labels while rejecting alphanumeric prefixes)
+IPV4_RE = re.compile(r"(?<![0-9A-Za-z])(?:\d{1,3}\.){3}\d{1,3}(?![0-9A-Za-z])")
 
 # Linear-time IPv6 candidate pattern (validated via ipaddress.IPv6Address so HH:MM:SS timestamps
 # and 6-octet MAC addresses are never misclassified); dotted-quad and %zone endings are terminal
-# so a trailing :port never causes backtracking into a truncated prefix.
+# so a trailing :port never causes backtracking into a truncated prefix. A leading label colon
+# (e.g. "label:2001:db8::1") is allowed; trailing lookahead still rejects split addresses.
 IPV6_CANDIDATE_RE = re.compile(
-    r"(?<![0-9A-Za-z_:])(?:"
+    r"(?<![0-9A-Za-z_])(?:"
     r"(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}"
     r"(?:\.(?:\d{1,3}\.){2}\d{1,3})(?:%[A-Za-z0-9_.-]+)?(?![0-9A-Za-z_]|\.[0-9])"
     r"|(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}%[A-Za-z0-9_.-]+(?![0-9A-Za-z_.])"
@@ -267,8 +275,9 @@ AUTH_USER_PATTERNS = [
     re.compile(r"(Disconnected from (?:authenticating|invalid) user\s+)(\S+)"),
     re.compile(r"(session (?:opened|closed) for user\s+)([a-zA-Z0-9_.$-]+)"),
     re.compile(r"(sudo:\s+)(\S+)(\s+:)"),
-    re.compile(r"(\b(?:ruser|user|logname)=)(\S+)"),
-    re.compile(r"(\bUSER=)(?!root(?:\s|;|$))(\S+)"),
+    # A final semicolon delimits a PAM field. Interior semicolons remain suspicious.
+    re.compile(r"(\b(?:ruser|logname|user)=)(\S+?)(?=;?(?:\s|$))"),
+    re.compile(r"(\bUSER=)(?!root(?:\s|;|$))(\S+?)(?=;?(?:\s|$))"),
 ]
 
 # Canadian 9-digit SIN candidate pattern (ASCII digits, consistent space/hyphen separator only)
@@ -295,6 +304,46 @@ class SanitizedLine:
     host_token: str = ""
     user_token: str = ""
     ip_token: str = ""
+
+
+def _nfkc_shadow_with_map(text: str) -> tuple[str, list[int]]:
+    """Return per-character NFKC shadow and original-index map for span-preserving scrubbing."""
+    norm_chars: list[str] = []
+    index_map: list[int] = []
+    for idx, ch in enumerate(text):
+        for mapped_ch in unicodedata.normalize("NFKC", ch):
+            # The XML formatter drops combining marks. Match identifiers as it will see them.
+            if unicodedata.category(mapped_ch) == "Mn":
+                continue
+            norm_chars.append(mapped_ch)
+            index_map.append(idx)
+    return "".join(norm_chars), index_map
+
+
+def _sub_nfkc_pattern(
+    text: str, pattern: re.Pattern[str], repl: Callable[[re.Match[str]], str]
+) -> str:
+    """Apply regex replacement over NFKC shadow while preserving unmatched original Unicode spans."""
+    if text.isascii():
+        return pattern.sub(repl, text)
+    shadow, index_map = _nfkc_shadow_with_map(text)
+    out: list[str] = []
+    pos = 0
+    for match in pattern.finditer(shadow):
+        if match.start() >= match.end():
+            continue
+        start = index_map[match.start()]
+        end = index_map[match.end() - 1] + 1
+        if start < pos:
+            continue
+        out.append(text[pos:start])
+        replacement = repl(match)
+        out.append(text[start:end] if replacement == match.group(0) else replacement)
+        pos = end
+    if pos == 0:
+        return text
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _normalize_with_span_map(text: str) -> tuple[str, list[int]]:
@@ -448,25 +497,21 @@ class LogSanitizer:
 
     def sanitize_ip(self, ip_str: str) -> str:
         """Tokenize an IPv4 or IPv6 address into [INTERNAL_HOST_N] or [EXTERNAL_IP_N]."""
+        normalized_ip = unicodedata.normalize("NFKC", ip_str)
         try:
-            ip_obj = ipaddress.ip_address(ip_str)
+            ip_obj = ipaddress.ip_address(normalized_ip)
         except ValueError:
             return ip_str
 
         if isinstance(ip_obj, ipaddress.IPv4Address):
             is_internal = any(ip_obj in net for net in INTERNAL_NETWORKS)
         else:
-            mapped_v4 = ip_obj.ipv4_mapped
-            sixtofour_v4 = ip_obj.sixtofour
-            if mapped_v4 is not None:
-                is_internal = any(mapped_v4 in net for net in INTERNAL_NETWORKS)
-            elif sixtofour_v4 is not None:
-                is_internal = sixtofour_v4.is_unspecified or any(
-                    sixtofour_v4 in net for net in INTERNAL_NETWORKS
-                )
-            else:
-                base_v6 = ipaddress.IPv6Address(ip_obj.packed)
-                is_internal = any(base_v6 in net for net in IPV6_INTERNAL_NETWORKS)
+            embedded = ip_obj.ipv4_mapped or ip_obj.sixtofour
+            if ip_obj in _IPV4_COMPATIBLE or ip_obj in _NAT64_WELL_KNOWN:
+                embedded = ipaddress.IPv4Address(ip_obj.packed[-4:])
+            is_internal = any(ip_obj in net for net in IPV6_INTERNAL_NETWORKS) or (
+                embedded is not None and any(embedded in net for net in INTERNAL_NETWORKS)
+            )
         prefix = "INTERNAL_HOST" if is_internal else "EXTERNAL_IP"
         return self._assign_token(prefix, str(ip_obj))
 
@@ -501,7 +546,7 @@ class LogSanitizer:
             return ""
         # Delegate literal IPv4/IPv6 syslog hostnames to sanitize_ip so IP tokens stay consistent
         try:
-            ipaddress.ip_address(raw_stripped)
+            ipaddress.ip_address(unicodedata.normalize("NFKC", raw_stripped))
         except ValueError:
             pass
         else:
@@ -527,7 +572,7 @@ class LogSanitizer:
             ordered_keys = sorted(self._non_posix_entity_to_token, key=len, reverse=True)
             escaped = [re.escape(k) for k in ordered_keys]
             self._non_posix_re = re.compile(
-                f"({TOKEN_RE.pattern})|(?<![A-Za-z0-9_])(?:{'|'.join(escaped)})(?![A-Za-z0-9_])"
+                f"({PROTECTED_TOKEN_RE.pattern})|(?<![A-Za-z0-9_])(?:{'|'.join(escaped)})(?![A-Za-z0-9_])"
             )
             self._non_posix_dirty = False
         return self._non_posix_re
@@ -572,6 +617,38 @@ class LogSanitizer:
                         line,
                     )
 
+            # 2. Tokenize NFKC-compatible IPv6/IPv4 addresses before generic entity lookup and
+            #    free-text injection redaction so suspicious IPv6 zones are tokenized whole and
+            #    username/IP entity lookups cannot cross-contaminate.
+            def _replace_ipv6(match: re.Match[str]) -> str:
+                cand = match.group(0)
+                try:
+                    ipaddress.IPv6Address(cand)
+                    return self.sanitize_ip(cand)
+                except ValueError:
+                    if cand.endswith(":") and not cand.endswith("::"):
+                        stripped = cand[:-1]
+                        try:
+                            ipaddress.IPv6Address(stripped)
+                            return f"{self.sanitize_ip(stripped)}:"
+                        except ValueError:
+                            pass
+                    return cand
+
+            line = _sub_nfkc_pattern(line, IPV6_CANDIDATE_RE, _replace_ipv6)
+            line = _sub_nfkc_pattern(
+                line,
+                IPV4_RE,
+                lambda m: self.sanitize_ip(m.group(0)),
+            )
+
+            # 3. Redact Luhn-validated Canadian SINs (including NFKC fullwidth forms)
+            def _replace_sin(match: re.Match[str]) -> str:
+                digits = f"{match.group(1)}{match.group(3)}{match.group(4)}"
+                return "[REDACTED_SIN]" if is_valid_luhn_sin(digits) else match.group(0)
+
+            line = _sub_nfkc_pattern(line, SIN_CANDIDATE_RE, _replace_sin)
+
             # 1b. Scrub any remaining occurrences of discovered usernames/hostnames in O(L) via static span lookup
             #     (preserve leading syslog timestamp prefix so hostnames matching month/day tokens do not corrupt it)
             header_match = SYSLOG_HEADER_HOST_RE.match(line)
@@ -590,7 +667,10 @@ class LogSanitizer:
                     start, end = match.start(), match.end()
                     if start > 0 and end < len(body) and body[start - 1] == "[" and body[end] == "]":
                         candidate_token = body[start - 1 : end + 1]
-                        if candidate_token in token_map and TOKEN_RE.fullmatch(candidate_token):
+                        if PROTECTED_TOKEN_RE.fullmatch(candidate_token) and (
+                            candidate_token in token_map
+                            or candidate_token in ("[UNKNOWN_SESSION_IP]", "[REDACTED_SIN]")
+                        ):
                             return span
                     return token
 
@@ -615,32 +695,6 @@ class LogSanitizer:
                     "Redacted free-text prompt-injection payload -> [REDACTED_INJECTION_PAYLOAD]"
                 )
 
-            # 2. Replace all valid IPv6 addresses first (so IPv4-mapped IPv6 like ::ffff:10.0.0.1 is tokenized whole),
-            #    then replace all valid IPv4 addresses
-            def _replace_ipv6(match: re.Match[str]) -> str:
-                cand = match.group(0)
-                try:
-                    ipaddress.IPv6Address(cand)
-                    return self.sanitize_ip(cand)
-                except ValueError:
-                    if cand.endswith(":") and not cand.endswith("::"):
-                        stripped = cand[:-1]
-                        try:
-                            ipaddress.IPv6Address(stripped)
-                            return f"{self.sanitize_ip(stripped)}:"
-                        except ValueError:
-                            pass
-                    return cand
-
-            line = IPV6_CANDIDATE_RE.sub(_replace_ipv6, line)
-            line = IPV4_RE.sub(lambda m: self.sanitize_ip(m.group(0)), line)
-
-            # 3. Redact Luhn-validated Canadian SINs if present
-            def _replace_sin(match: re.Match[str]) -> str:
-                digits = f"{match.group(1)}{match.group(3)}{match.group(4)}"
-                return "[REDACTED_SIN]" if is_valid_luhn_sin(digits) else match.group(0)
-
-            line = SIN_CANDIDATE_RE.sub(_replace_sin, line)
             return SanitizedLine(
                 text=line,
                 injection_detected=self._line_injection_flag,

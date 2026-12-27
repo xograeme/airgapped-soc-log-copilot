@@ -389,8 +389,8 @@ def test_wrap_untrusted_telemetry_breaks_newline_split_xml_tag_and_falsy_client_
     result = llm.assess_anomaly(_window())
     assert result.mitre_attack_id == "T1110.001"
     assert fake.calls == 1
-    assert "WEB_PROTOCOL_C2_FLOW" in build_soc_system_prompt()
-    assert "T1071.001 (recommended_action: MONITOR_ONLY)" in build_soc_system_prompt()
+    assert "WEB_PORT_ACK" in build_soc_system_prompt()
+    assert "Web ports alone cannot establish T1071.001" in build_soc_system_prompt()
 
 
 def test_assess_anomaly_accepts_object_attribute_response() -> None:

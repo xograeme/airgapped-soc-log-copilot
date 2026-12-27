@@ -145,8 +145,8 @@ def test_format_prompt_mapping_guidance_includes_rules() -> None:
         "T1040",
     ):
         assert expected in guidance
-    c2_line = next(line for line in guidance.splitlines() if "WEB_PROTOCOL_C2_FLOW" in line)
-    assert "T1071.001" in c2_line
+    c2_line = next(line for line in guidance.splitlines() if "WEB_PORT_ACK" in line)
+    assert "INSUFFICIENT_EVIDENCE" in c2_line
     assert "MONITOR_ONLY" in c2_line
 
 
@@ -212,7 +212,7 @@ def _policy_assessment(
     *,
     action: str = "MONITOR_ONLY",
     token: str = "NONE",
-    mitre: str = "T1071.001",
+    mitre: str = "T1110.001",
     severity: int = 8,
     summary: str = "Observed repeated suspicious events from [EXTERNAL_IP_1] against the target host.",
 ) -> LLMIncidentAssessment:
@@ -268,7 +268,7 @@ def test_build_triage_brief_escalation_guard_for_ipv6_internal_zone_and_zero_c2(
         offending_ip_token=internal_v6,
         target_host_token=external_v6,
         event_count=15,
-        event_breakdown={"WEB_PROTOCOL_C2_FLOW": 15},
+        event_breakdown={"WEB_PORT_ACK": 15},
         dst_ports=[443],
     )
     internal_brief = build_triage_brief(
@@ -290,7 +290,7 @@ def test_build_triage_brief_escalation_guard_for_ipv6_internal_zone_and_zero_c2(
         offending_ip_token=ext_v4,
         target_host_token=int_v4,
         event_count=1,
-        event_breakdown={"WEB_PROTOCOL_C2_FLOW": 0},
+        event_breakdown={"WEB_PORT_ACK": 0},
         dst_ports=[443],
     )
     zero_c2_brief = build_triage_brief(
@@ -298,15 +298,16 @@ def test_build_triage_brief_escalation_guard_for_ipv6_internal_zone_and_zero_c2(
         _policy_assessment(action="BLOCK_IP", token=ext_v4, severity=8),
         sanitizer,
     )
-    assert zero_c2_brief.recommended_action == "BLOCK_IP"
-    assert zero_c2_brief.resolved_target == "203.0.113.5"
+    # An empty counter supplies no affirmative evidence for a block.
+    assert zero_c2_brief.recommended_action == "MONITOR_ONLY"
+    assert zero_c2_brief.resolved_target == "NONE"
 
     inbound_v6_win = _policy_window(
         source_type="pcap_flow",
         offending_ip_token=external_v6,
         target_host_token=internal_v6,
         event_count=15,
-        event_breakdown={"WEB_PROTOCOL_C2_FLOW": 15},
+        event_breakdown={"WEB_PORT_ACK": 15},
         dst_ports=[443],
     )
     inbound_brief = build_triage_brief(
@@ -329,7 +330,8 @@ def test_build_degraded_assessment_truncates_summary_and_dedups_users() -> None:
     assert degraded.recommended_action == "MONITOR_ONLY"
 
     huge_breakdown = {f"VERY_LONG_EVENT_INDICATOR_{i:02d}": 1 for i in range(30)}
-    huge_win = _policy_window(event_count=30, event_breakdown=huge_breakdown)
+    huge_breakdown["SSH_FAILED_PASSWORD"] = 3
+    huge_win = _policy_window(event_count=33, event_breakdown=huge_breakdown)
     truncated = build_degraded_assessment(huge_win, "x" * 100)
     assert len(truncated.attack_summary) == 400
     assert truncated.attack_summary.endswith("...")

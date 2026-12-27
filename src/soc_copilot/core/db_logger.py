@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from threading import Lock
 from typing import Any
 import uuid
 
@@ -26,7 +27,18 @@ _AU9_TRIGGERS: tuple[tuple[str, str, str], ...] = (
     ("prevent_audit_events_delete", "audit_events", "DELETE"),
     ("prevent_token_vault_update", "token_vault", "UPDATE"),
     ("prevent_token_vault_delete", "token_vault", "DELETE"),
+    ("prevent_audit_events_replace", "audit_events", "INSERT"),
+    ("prevent_token_vault_replace", "token_vault", "INSERT"),
 )
+# SQLite REPLACE can remove a conflicting row without invoking DELETE triggers.
+# Check both the vault's composite key and its implicit SQLite row identifier.
+_INSERT_GUARDS = {
+    "audit_events": "WHEN EXISTS (SELECT 1 FROM audit_events WHERE id = NEW.id)",
+    "token_vault": (
+        "WHEN EXISTS (SELECT 1 FROM token_vault WHERE rowid = NEW.rowid "
+        "OR (run_id = NEW.run_id AND token = NEW.token))"
+    ),
+}
 _RO_FALLBACK_ERROR_MARKERS: tuple[str, ...] = (
     "unable to open database file",
     "readonly",
@@ -101,8 +113,18 @@ class AuditLogger:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.run_id: str = run_id if run_id is not None else uuid.uuid4().hex
+        self._run_lock = Lock()
+        self._run_claimed = False
         self._ensure_private_file(self.db_path)
         self.init_db()
+
+    def claim_run_id(self) -> str:
+        """Reserve an ID for one pipeline invocation, honoring the initial ID once."""
+        with self._run_lock:
+            if self._run_claimed:
+                self.run_id = uuid.uuid4().hex
+            self._run_claimed = True
+            return self.run_id
 
     @staticmethod
     def _ensure_private_file(path: Path) -> None:
@@ -136,6 +158,7 @@ class AuditLogger:
         )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 10000;")
+        conn.execute("PRAGMA recursive_triggers = ON")
         return conn
 
     def init_db(self) -> None:
@@ -226,15 +249,18 @@ class AuditLogger:
 
                     # Enforce append-only immutability at the SQLite engine level (ITSP.10.033 AU-9)
                     for trigger_name, table_name, operation in _AU9_TRIGGERS:
+                        guard = _INSERT_GUARDS[table_name] if operation == "INSERT" else ""
                         conn.execute(
                             f"""
                             CREATE TRIGGER IF NOT EXISTS {trigger_name}
                             BEFORE {operation} ON {table_name}
+                            {guard}
                             BEGIN
                                 SELECT RAISE(ABORT, 'AU-9 violation: {table_name} records are append-only and immutable');
                             END;
                             """
                         )
+                    self._require_append_guards(conn)
                     conn.execute("COMMIT")
                     self._restrict_companion_files()
                 except Exception:
@@ -292,6 +318,7 @@ class AuditLogger:
             with closing(self._connect(autocommit=True)) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
+                    self._require_append_guards(conn)
                     self._insert_token_mappings(conn, token_to_real, effective_run_id)
                     conn.execute("COMMIT")
                     self._restrict_companion_files()
@@ -461,6 +488,7 @@ class AuditLogger:
             with closing(self._connect(autocommit=True)) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
+                    self._require_append_guards(conn)
                     row_id = self._insert_event(
                         conn,
                         event_type=event_type,
@@ -515,6 +543,7 @@ class AuditLogger:
                 "target_token": brief.target_token,
                 "recommended_action": brief.recommended_action,
                 "tokenized_remediation_command": tokenized_cmd,
+                "disposition": brief.disposition,
                 "mitre_attack_id": brief.mitre_attack_id,
                 "mitre_name": brief.mitre_name,
                 "confidence": brief.confidence,
@@ -525,7 +554,7 @@ class AuditLogger:
             action_taken = f"{brief.recommended_action}: {tokenized_cmd}"
             projected.append(
                 (
-                    brief.mitre_attack_id,
+                    brief.mitre_attack_id or brief.disposition,
                     win.model_dump_json(),
                     risk_score,
                     action_taken,
@@ -537,6 +566,7 @@ class AuditLogger:
             with closing(self._connect(autocommit=True)) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
+                    self._require_append_guards(conn)
                     self._insert_token_mappings(conn, token_to_real, effective_run_id)
                     row_ids = [
                         self._insert_event(
@@ -712,6 +742,40 @@ class AuditLogger:
 
             return True
 
+    @staticmethod
+    def _require_append_guards(conn: sqlite3.Connection) -> None:
+        """Validate definitions under the same write lock as the following insert."""
+        triggers = {
+            row["name"]: (row["tbl_name"], row["sql"] or "")
+            for row in conn.execute("SELECT name, tbl_name, sql FROM sqlite_master WHERE type='trigger'")
+        }
+        trigger_problems: list[str] = []
+        for trigger_name, table_name, operation in _AU9_TRIGGERS:
+            trigger_info = triggers.get(trigger_name)
+            if trigger_info is None:
+                trigger_problems.append(f"{trigger_name} (missing)")
+                continue
+            trigger_table, trigger_sql = trigger_info
+            cleaned_sql = _strip_sql_comments(trigger_sql)
+            normalized_sql = " ".join(cleaned_sql.lower().split())
+            trigger_pattern = rf"(?:{re.escape(trigger_name)}|\"{re.escape(trigger_name)}\")"
+            table_pattern = rf"(?:{re.escape(table_name)}|\"{re.escape(table_name)}\")"
+            guard = _INSERT_GUARDS[table_name].lower() + " " if operation == "INSERT" else ""
+            canonical_pattern = (
+                rf"create trigger (?:if not exists )?{trigger_pattern} "
+                rf"before {operation.lower()} on {table_pattern} {re.escape(guard)}"
+                r"(?:for each row )?begin select raise\s*\(\s*abort\s*,\s*"
+                r"'(?:[^']|'')*'\s*\) ?; ?end ?;?"
+            )
+            if trigger_table != table_name:
+                trigger_problems.append(f"{trigger_name} (wrong table: {trigger_table})")
+            elif re.fullmatch(canonical_pattern, normalized_sql) is None:
+                trigger_problems.append(f"{trigger_name} (invalid definition)")
+        if trigger_problems:
+            raise ValueError(
+                "Audit database missing or invalid AU-9 trigger(s): " + ", ".join(trigger_problems)
+            )
+
     @classmethod
     def _verify_connection(
         cls,
@@ -720,22 +784,9 @@ class AuditLogger:
         allow_legacy_unhashed: bool,
     ) -> AuditVerificationResult:
         conn.row_factory = sqlite3.Row
-        tables: set[str] = set()
-        triggers: dict[str, tuple[str, str]] = {}
-        for row in conn.execute(
-            "SELECT type, name, tbl_name, sql FROM sqlite_master "
-            "WHERE type IN ('table', 'trigger')"
-        ).fetchall():
-            kind = str(row["type"])
-            name = str(row["name"])
-            if kind == "table":
-                tables.add(name)
-            elif kind == "trigger":
-                triggers[name] = (
-                    str(row["tbl_name"]),
-                    str(row["sql"]) if row["sql"] is not None else "",
-                )
-
+        tables = {
+            row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
         missing_tables = [name for name in _REQUIRED_TABLES if name not in tables]
         if missing_tables:
             return AuditVerificationResult(
@@ -759,36 +810,10 @@ class AuditLogger:
                 ),
             )
 
-        trigger_problems: list[str] = []
-        for trigger_name, table_name, operation in _AU9_TRIGGERS:
-            trigger_info = triggers.get(trigger_name)
-            if trigger_info is None:
-                trigger_problems.append(f"{trigger_name} (missing)")
-                continue
-            trigger_table, trigger_sql = trigger_info
-            cleaned_sql = _strip_sql_comments(trigger_sql)
-            normalized_sql = " ".join(cleaned_sql.lower().split())
-            trigger_pattern = rf"(?:{re.escape(trigger_name)}|\"{re.escape(trigger_name)}\")"
-            table_pattern = rf"(?:{re.escape(table_name)}|\"{re.escape(table_name)}\")"
-            canonical_pattern = (
-                rf"create trigger (?:if not exists )?{trigger_pattern} "
-                rf"before {operation.lower()} on {table_pattern} "
-                r"(?:for each row )?begin select raise\s*\(\s*abort\s*,\s*"
-                r"'(?:[^']|'')*'\s*\) ?; ?end ?;?"
-            )
-            if trigger_table != table_name:
-                trigger_problems.append(f"{trigger_name} (wrong table: {trigger_table})")
-            elif re.fullmatch(canonical_pattern, normalized_sql) is None:
-                trigger_problems.append(f"{trigger_name} (invalid definition)")
-        if trigger_problems:
-            return AuditVerificationResult(
-                ok=False,
-                row_count=0,
-                reason=(
-                    "Audit database missing or invalid AU-9 trigger(s): "
-                    f"{', '.join(trigger_problems)}"
-                ),
-            )
+        try:
+            cls._require_append_guards(conn)
+        except ValueError as exc:
+            return AuditVerificationResult(ok=False, row_count=0, reason=str(exc))
 
         expected_prev = "GENESIS"
         seen_hashed = False
@@ -878,7 +903,7 @@ class AuditLogger:
         *,
         allow_legacy_unhashed: bool = False,
     ) -> AuditVerificationResult:
-        """Verify an existing audit database read-only without creating or mutating any file."""
+        """Read-only verification. SQLite may initialize shared memory for an active WAL."""
         path = Path(db_path)
         if not path.is_file():
             return AuditVerificationResult(

@@ -27,6 +27,8 @@ _CONFIG_ENV_VARS = (
     "OLLAMA_NUM_CTX",
     "DB_PATH",
     "ALERT_THRESHOLD",
+    "WINDOW_SECONDS",
+    "SESSION_TTL_SECONDS",
     "LLM_TIMEOUT_SECONDS",
     "ESCALATE_THRESHOLD",
 )
@@ -97,6 +99,7 @@ def test_pipeline_scenario_1_ssh_bruteforce_and_injection_alert(tmp_path: Path) 
         "target_token",
         "recommended_action",
         "tokenized_remediation_command",
+        "disposition",
         "mitre_attack_id",
         "mitre_name",
         "confidence",
@@ -218,6 +221,7 @@ def test_build_triage_brief_monitor_only_preserved_by_default_and_escalates_when
         target_user_tokens=[],
         event_count=20,
         event_breakdown={"TCP_SYN_SCAN_PROBE": 20},
+        dst_ports=[22, 80, 443],
         sample_sanitized_lines=["sample"],
         log_injection_detected=False,
     )
@@ -335,19 +339,21 @@ def test_inference_failure_degrades_without_paying_for_a_second_attempt(tmp_path
         ({"SUDO_UNAUTHORIZED_USER": 3}, "T1548.003"),
         ({"SUDO_PAM_AUTH_FAILURE": 2}, "T1548.003"),
         ({"NETWORK_SNIFFING_TOOL_OR_PROMISC": 2}, "T1040"),
-        ({"SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT": 1}, "T1078.003"),
+        ({"SSH_ACCEPTED_LOCAL_SYSTEM_ACCOUNT": 1}, None),
         ({"TCP_SYN_SCAN_PROBE": 20}, "T1046"),
-        ({"WEB_PROTOCOL_C2_FLOW": 5}, "T1071.001"),
+        ({"WEB_PORT_ACK": 5}, None),
         ({"SSH_FAILED_PASSWORD": 9}, "T1110.001"),
         ({"SSH_FAILED_INVALID_USER": 9}, "T1110.003"),
     ],
 )
 def test_build_degraded_assessment_maps_parser_indicators_deterministically(
-    breakdown: dict[str, int], expected: str
+    breakdown: dict[str, int], expected: str | None
 ) -> None:
     users = ["[USER_1]", "[USER_2]"] if breakdown.get("SSH_FAILED_INVALID_USER") else ["[USER_1]"]
+    is_network = "TCP_SYN_SCAN_PROBE" in breakdown or "WEB_PORT_ACK" in breakdown
     window = AnomalyWindow(
-        source_type="auth_log",
+        source_type="pcap_flow" if is_network else "auth_log",
+        dst_ports=[22, 80] if "TCP_SYN_SCAN_PROBE" in breakdown else [],
         offending_ip_token="[EXTERNAL_IP_1]",
         target_host_token="[HOST_1]",
         target_user_tokens=users,
@@ -376,7 +382,7 @@ def test_build_triage_brief_prevents_blocking_internal_host_on_outbound_web_flow
         target_host_token=external_tok,
         target_user_tokens=[],
         event_count=15,
-        event_breakdown={"WEB_PROTOCOL_C2_FLOW": 15},
+        event_breakdown={"WEB_PORT_ACK": 15},
         dst_ports=[443],
         sample_sanitized_lines=["sample"],
         log_injection_detected=False,
@@ -427,7 +433,7 @@ def test_block_ip_never_targets_victim_host_when_llm_swaps_source_and_destinatio
         target_host_token=victim,
         event_count=20,
         event_breakdown={"TCP_SYN_SCAN_PROBE": 20},
-        dst_ports=[22],
+        dst_ports=[22, 80, 443],
     )
     brief = build_triage_brief(win, _assessment("BLOCK_IP", victim), sanitizer)
     assert brief.target_token == ext
@@ -444,7 +450,7 @@ def test_inbound_web_flow_to_internal_host_is_not_blocked() -> None:
         offending_ip_token=ext,
         target_host_token=internal,
         event_count=30,
-        event_breakdown={"WEB_PROTOCOL_C2_FLOW": 30},
+        event_breakdown={"WEB_PORT_ACK": 30},
         dst_ports=[443],
     )
     brief = build_triage_brief(win, _assessment("BLOCK_IP", ext, "T1071.001"), sanitizer, escalate_threshold=5)
@@ -496,7 +502,7 @@ def test_lock_user_fallback_on_internal_pcap_window_respects_internal_host_guard
         offending_ip_token=internal,
         target_host_token=ext,
         event_count=15,
-        event_breakdown={"WEB_PROTOCOL_C2_FLOW": 15},
+        event_breakdown={"WEB_PORT_ACK": 15},
         dst_ports=[443],
     )
     brief = build_triage_brief(win, _assessment("LOCK_USER", "NONE", "T1071.001"), sanitizer)
@@ -523,8 +529,8 @@ def test_degraded_assessment_counts_suspicious_payload_users_and_pcap_flow_only(
         event_breakdown={"TCP_FLOW_PACKET": 12},
     )
     degraded = build_degraded_assessment(flow, "x")
-    assert degraded.mitre_attack_id == "T1046"
-    assert degraded.severity_score == 5
+    assert degraded.mitre_attack_id is None
+    assert degraded.disposition == "INSUFFICIENT_EVIDENCE"
 
 
 def test_markdown_report_escapes_vault_values_and_uses_configured_host() -> None:
@@ -572,7 +578,7 @@ def test_main_returns_one_on_oserror_for_unwritable_export(tmp_path: Path) -> No
     assert code == 1
 
 
-def test_single_syn_handshake_https_flow_is_protected_and_degrades_to_web_c2() -> None:
+def test_single_syn_handshake_https_flow_is_protected_and_unclassified() -> None:
     sanitizer = LogSanitizer()
     internal = sanitizer.sanitize_ip("10.0.0.25")
     external = sanitizer.sanitize_ip("198.51.100.200")
@@ -581,7 +587,7 @@ def test_single_syn_handshake_https_flow_is_protected_and_degrades_to_web_c2() -
         offending_ip_token=internal,
         target_host_token=external,
         event_count=15,
-        event_breakdown={"TCP_SYN_SCAN_PROBE": 1, "WEB_PROTOCOL_C2_FLOW": 14},
+        event_breakdown={"TCP_SYN_SCAN_PROBE": 1, "WEB_PORT_ACK": 14},
         dst_ports=[443],
     )
     brief_out = build_triage_brief(
@@ -591,14 +597,14 @@ def test_single_syn_handshake_https_flow_is_protected_and_degrades_to_web_c2() -
         escalate_threshold=5,
     )
     assert brief_out.recommended_action == "MONITOR_ONLY"
-    assert build_degraded_assessment(outbound_https, "down").mitre_attack_id == "T1071.001"
+    assert build_degraded_assessment(outbound_https, "down").mitre_attack_id is None
 
     inbound_https = AnomalyWindow(
         source_type="pcap_flow",
         offending_ip_token=external,
         target_host_token=internal,
         event_count=15,
-        event_breakdown={"TCP_SYN_SCAN_PROBE": 1, "WEB_PROTOCOL_C2_FLOW": 14},
+        event_breakdown={"TCP_SYN_SCAN_PROBE": 1, "WEB_PORT_ACK": 14},
         dst_ports=[443],
     )
     brief_in = build_triage_brief(
@@ -803,14 +809,14 @@ def test_markdown_report_sanitizes_html_and_markdown_injection_in_summary_and_mo
 
     # Normal SOC prose (matching docs/sample_output.md) must remain untouched
     normal_prose = (
-        "Observed 20 half-open TCP SYN probes (syn=1, ack=0) from [EXTERNAL_IP_1] "
-        "against [HOST_1] across ports 22/80/443."
+        "Observed 20 SSH password failures (port=22) from [EXTERNAL_IP_1] "
+        "against [HOST_1] on port 22."
     )
     normal_brief = build_triage_brief(
         win,
         LLMIncidentAssessment(
             attack_summary=normal_prose,
-            mitre_attack_id="T1046",
+            mitre_attack_id="T1110.001",
             severity_score=7,
             confidence="High",
             recommended_action="BLOCK_IP",
@@ -822,70 +828,35 @@ def test_markdown_report_sanitizes_html_and_markdown_injection_in_summary_and_mo
     assert f"### Executive Attack Summary\n{normal_prose}\n" in normal_md
 
 
-def test_export_md_creates_file_with_0o600_mode(
+def test_private_export_replaces_only_complete_reports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    md_path = tmp_path / "private_report.md"
-    events: list[str] = []
-    open_modes: list[tuple[Path, int]] = []
-    open_flags: list[int] = []
-    fchmod_calls: list[tuple[int, int]] = []
-    fdopen_fds: list[int] = []
-    chmod_modes: list[tuple[Path, int]] = []
-    real_open = os.open
-    real_fdopen = os.fdopen
-    has_fchmod = hasattr(os, "fchmod")
-
-    def _spy_open(path: os.PathLike[str] | str, flags: int, mode: int = 0o777) -> int:
-        open_modes.append((Path(path), mode))
-        open_flags.append(flags)
-        events.append("open")
-        return real_open(path, flags, mode)
-
-    def _spy_fdopen(fd: int, *args: object, **kwargs: object) -> object:
-        fdopen_fds.append(fd)
-        events.append("fdopen")
-        return real_fdopen(fd, *args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr("soc_copilot.main.os.open", _spy_open)
-    monkeypatch.setattr("soc_copilot.main.os.fdopen", _spy_fdopen)
-    if has_fchmod:
-        real_fchmod = os.fchmod
-
-        def _spy_fchmod(fd: int, mode: int) -> None:
-            fchmod_calls.append((fd, mode))
-            events.append("fchmod")
-            real_fchmod(fd, mode)
-
-        monkeypatch.setattr("soc_copilot.main.os.fchmod", _spy_fchmod)
-    else:
-        real_chmod = os.chmod
-
-        def _spy_chmod(path: os.PathLike[str] | str, mode: int) -> None:
-            chmod_modes.append((Path(path), mode))
-            events.append("chmod")
-            real_chmod(path, mode)
-
-        monkeypatch.setattr("soc_copilot.main.os.chmod", _spy_chmod)
-
-    run_pipeline(
+    report = tmp_path / "report.md"
+    report.write_text("prior report", encoding="utf-8")
+    options = dict(
         pcap=SAMPLE_DATA_DIR / "portscan_tshark.tsv",
         dry_run=True,
-        export_md=md_path,
+        export_md=report,
         out_console=QUIET_CONSOLE,
     )
 
-    assert md_path.is_file()
-    assert (md_path, 0o600) in open_modes
-    if has_fchmod:
-        assert fchmod_calls == [(fdopen_fds[0], 0o600)]
-        assert events.index("fchmod") < events.index("fdopen")
-    else:
-        assert (md_path, 0o600) in chmod_modes
-        assert events.index("chmod") < events.index("fdopen")
-    if hasattr(os, "O_NOFOLLOW"):
-        assert open_flags and (open_flags[0] & os.O_NOFOLLOW) == os.O_NOFOLLOW
-    assert "\r\n" not in md_path.read_bytes().decode("utf-8")
+    def interrupted_replace(source: Path, destination: Path) -> None:
+        assert destination == report
+        assert "Anomaly Windows" in source.read_text(encoding="utf-8")
+        raise OSError("interrupted export")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", interrupted_replace)
+        with pytest.raises(OSError, match="interrupted export"):
+            run_pipeline(**options)
+    assert report.read_text(encoding="utf-8") == "prior report"
+    assert list(tmp_path.iterdir()) == [report]
+
+    run_pipeline(**options)
+    assert b"Anomaly Windows" in report.read_bytes()
+    assert b"\r\n" not in report.read_bytes()
+    if os.name == "posix":
+        assert report.stat().st_mode & 0o777 == 0o600
 
 
 def test_configure_utf8_stdio_handles_unsupported_reconfigure(

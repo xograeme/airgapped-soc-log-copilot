@@ -24,6 +24,8 @@ class AppConfig:
     alert_threshold: int = 5
     llm_timeout_seconds: int = 60
     escalate_threshold: int | None = None
+    window_seconds: int = 300
+    session_ttl_seconds: int = 1800
 
     def __post_init__(self) -> None:
         if self.ollama_host != self.ollama_host.strip():
@@ -39,6 +41,7 @@ class AppConfig:
         parsed = urlparse(self.ollama_host)
         if (
             parsed.scheme not in {"http", "https"}
+            or not self.ollama_host.startswith(f"{parsed.scheme}://")
             or parsed.hostname not in ALLOWED_LOOPBACK_HOSTS
             or parsed.username is not None
             or parsed.password is not None
@@ -52,7 +55,7 @@ class AppConfig:
         ):
             raise ValueError(
                 f"Air-gap violation: OLLAMA_HOST must bind strictly to loopback "
-                f"({sorted(ALLOWED_LOOPBACK_HOSTS)}) without credentials, paths, or query/fragment, "
+                f"({sorted(ALLOWED_LOOPBACK_HOSTS)}) using lowercase http/https without credentials, paths, or query/fragment, "
                 f"got '{self.ollama_host}'."
             )
         try:
@@ -72,17 +75,19 @@ class AppConfig:
             ("OLLAMA_NUM_CTX", self.ollama_num_ctx),
             ("ALERT_THRESHOLD", self.alert_threshold),
             ("LLM_TIMEOUT_SECONDS", self.llm_timeout_seconds),
+            ("ESCALATE_THRESHOLD", self.escalate_threshold),
+            ("WINDOW_SECONDS", self.window_seconds),
+            ("SESSION_TTL_SECONDS", self.session_ttl_seconds),
         ):
+            if config_name == "ESCALATE_THRESHOLD" and value is None:
+                continue
             if isinstance(value, bool):
                 raise ValueError(
                     f"{config_name} must be an integer, not a boolean, got {value!r}."
                 )
-        if isinstance(self.escalate_threshold, bool):
-            raise ValueError(
-                "ESCALATE_THRESHOLD must be an integer, not a boolean, "
-                f"got {self.escalate_threshold!r}."
-            )
-        if self.ollama_num_ctx < 512 or self.ollama_num_ctx > 32768:
+            if not isinstance(value, int):
+                raise ValueError(f"{config_name} must be an integer, got {value!r}.")
+        if not (512 <= self.ollama_num_ctx <= 32768):
             raise ValueError(
                 f"OLLAMA_NUM_CTX must be between 512 and 32768, got {self.ollama_num_ctx}."
             )
@@ -97,6 +102,14 @@ class AppConfig:
         if self.escalate_threshold is not None and not (1 <= self.escalate_threshold <= 10):
             raise ValueError(
                 f"ESCALATE_THRESHOLD must be between 1 and 10 when set, got {self.escalate_threshold}."
+            )
+        if not (1 <= self.window_seconds <= 86400):
+            raise ValueError(
+                f"WINDOW_SECONDS must be between 1 and 86400, got {self.window_seconds}."
+            )
+        if not (1 <= self.session_ttl_seconds <= 604800):
+            raise ValueError(
+                f"SESSION_TTL_SECONDS must be between 1 and 604800, got {self.session_ttl_seconds}."
             )
 
 
@@ -144,4 +157,6 @@ def load_config(env_path: str | Path | None = None, *, override: bool = False) -
         alert_threshold=_parse_int_env("ALERT_THRESHOLD", "5", env_map),
         llm_timeout_seconds=_parse_int_env("LLM_TIMEOUT_SECONDS", "60", env_map),
         escalate_threshold=escalate_val,
+        window_seconds=_parse_int_env("WINDOW_SECONDS", "300", env_map),
+        session_ttl_seconds=_parse_int_env("SESSION_TTL_SECONDS", "1800", env_map),
     )
