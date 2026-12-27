@@ -5,7 +5,7 @@ Local-only SOC triage context for ingesting raw host and network telemetry, stri
 ## Language
 
 **Anomaly Window**:
-A source-and-host-correlated cluster of sanitized telemetry events from a static log or capture slice that crosses an alert threshold and requires triage.
+A group of sanitized events from one file, source and target that meets the count threshold within the configured time interval.
 _Avoid_: Alert batch, event bucket, log chunk
 
 **Token Vault**:
@@ -13,7 +13,7 @@ The local mapping between real sensitive identifiers (IP addresses, hostnames, u
 _Avoid_: PII map, lookup table, redaction cache
 
 **Threat Assessment**:
-The structured MITRE ATT&CK classification, severity, and recommended action produced for an **Anomaly Window** by local inference or deterministic degraded fallback.
+The disposition, optional MITRE ATT&CK classification, severity and recommended action for an **Anomaly Window**. `INSUFFICIENT_EVIDENCE` means no technique was assigned and the only permitted action is monitoring.
 _Avoid_: LLM output, model verdict, triage result
 
 **Triage Policy**:
@@ -29,5 +29,5 @@ The local append-only, hash-chained record of tokenized triage decisions kept se
 _Avoid_: Audit log, DB history, event table
 
 **Audit Verification**:
-Read-only inspection of an existing **Audit Trail** database (`--verify-audit`) that checks schema integrity, canonical AU-9 append-only triggers, and the full SHA-256 hash chain from `"GENESIS"` without creating or modifying database files.
+Read-only inspection of an existing **Audit Trail** database (`--verify-audit`) that checks schema integrity, canonical AU-9 append-only triggers, and the full SHA-256 hash chain from `"GENESIS"` without initializing or writing audit records. SQLite may create shared memory when an active WAL exists.
 _Avoid_: DB check, health check, log scan

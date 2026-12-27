@@ -20,6 +20,8 @@
 | :--- | :--- |
 | **Incident ID** | `SOC-001` |
 | **Audit Row ID** | `1` |
+| **Disposition** | `CLASSIFIED` |
+| **Observation interval** | `2000-11-05T03:14:10Z` to `2000-11-05T03:14:28Z` (synthetic year for BSD syslog, window 300s) |
 | **MITRE ATT&CK ID** | [`T1110.003`](https://attack.mitre.org/techniques/T1110/003/) — Brute Force: Password Spraying |
 | **Tactic** | Credential Access |
 | **Severity Score** | **9/10** (Confidence: High) |
@@ -42,6 +44,8 @@ sudo ufw insert 1 deny from 203.0.113.45 to any comment 'SOC-001'
 | :--- | :--- |
 | **Incident ID** | `SOC-002` |
 | **Audit Row ID** | `2` |
+| **Disposition** | `CLASSIFIED` |
+| **Observation interval** | `2000-11-05T04:01:12Z` to `2000-11-05T04:02:50Z` (synthetic year for BSD syslog, window 300s) |
 | **MITRE ATT&CK ID** | [`T1548.003`](https://attack.mitre.org/techniques/T1548/003/) — Abuse Elevation Control Mechanism: Sudo and Sudo Caching |
 | **Tactic** | Privilege Escalation |
 | **Severity Score** | **9/10** (Confidence: High) |
@@ -66,6 +70,8 @@ sudo usermod -L dev_alex
 | :--- | :--- |
 | **Incident ID** | `SOC-003` |
 | **Audit Row ID** | `3` |
+| **Disposition** | `CLASSIFIED` |
+| **Observation interval** | `2026-11-05T05:10:00.001000Z` to `2026-11-05T05:10:00.020000Z` (UTC, window 300s) |
 | **MITRE ATT&CK ID** | [`T1046`](https://attack.mitre.org/techniques/T1046/) — Network Service Discovery |
 | **Tactic** | Discovery |
 | **Severity Score** | **7/10** (Confidence: High) |
