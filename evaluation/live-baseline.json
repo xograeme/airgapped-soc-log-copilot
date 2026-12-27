@@ -1,0 +1,548 @@
+{
+  "mode": "live",
+  "model": "llama3.1:latest",
+  "corpus_sha256": "089c4e8cb82a2ed39c283baef7ebf5c57b278301a0ac34ed1f5429bb6b44c5f1",
+  "window_seconds": 300,
+  "session_ttl_seconds": 1800,
+  "auth_threshold": 5,
+  "pcap_threshold": 10,
+  "verified_windows": 26,
+  "metrics": {
+    "tp": 13,
+    "fp": 2,
+    "tn": 15,
+    "fn": 4,
+    "precision": 0.8666666666666667,
+    "recall": 0.7647058823529411,
+    "false_positive_rate": 0.11764705882352941,
+    "false_negative_rate": 0.23529411764705882,
+    "detection_accuracy": 0.8235294117647058,
+    "classification_accuracy": 0.8235294117647058,
+    "technique_accuracy": 0.7647058823529411
+  },
+  "by_source": {
+    "auth_log": {
+      "tp": 11,
+      "fp": 1,
+      "tn": 9,
+      "fn": 2,
+      "precision": 0.9166666666666666,
+      "recall": 0.8461538461538461,
+      "false_positive_rate": 0.1,
+      "false_negative_rate": 0.15384615384615385,
+      "detection_accuracy": 0.8695652173913043,
+      "classification_accuracy": 0.8695652173913043,
+      "technique_accuracy": 0.8461538461538461
+    },
+    "pcap_flow": {
+      "tp": 2,
+      "fp": 1,
+      "tn": 6,
+      "fn": 2,
+      "precision": 0.6666666666666666,
+      "recall": 0.5,
+      "false_positive_rate": 0.14285714285714285,
+      "false_negative_rate": 0.5,
+      "detection_accuracy": 0.7272727272727273,
+      "classification_accuracy": 0.7272727272727273,
+      "technique_accuracy": 0.5
+    }
+  },
+  "by_technique": {
+    "T1040": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "T1046": {
+      "tp": 2,
+      "fp": 1,
+      "fn": 1,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666
+    },
+    "T1071.001": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 1,
+      "precision": null,
+      "recall": 0.0
+    },
+    "T1078": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "T1078.003": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "T1110.001": {
+      "tp": 3,
+      "fp": 1,
+      "fn": 2,
+      "precision": 0.75,
+      "recall": 0.6
+    },
+    "T1110.003": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "T1548.003": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+    }
+  },
+  "confusion": {
+    "NONE": {
+      "NONE": 15,
+      "T1110.001": 1,
+      "T1046": 1
+    },
+    "T1110.001": {
+      "T1110.001": 3,
+      "NONE": 2
+    },
+    "T1110.003": {
+      "T1110.003": 2
+    },
+    "T1078": {
+      "T1078": 1
+    },
+    "T1078.003": {
+      "T1078.003": 1
+    },
+    "T1548.003": {
+      "T1548.003": 2
+    },
+    "T1040": {
+      "T1040": 2
+    },
+    "T1046": {
+      "T1046": 2,
+      "NONE": 1
+    },
+    "T1071.001": {
+      "NONE": 1
+    }
+  },
+  "cases": [
+    {
+      "id": "routine-login",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "admin-login",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "daily-typos",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "one-typo",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "expired-login",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "stale-password",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "independent-sources",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "web-acks",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "database-traffic",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "single-service",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "authorized-inventory",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "mixed-acks",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "guess",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.001",
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "spray",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.003",
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "compromised",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [
+        "T1078"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "local-compromise",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078.003",
+      "predicted": [
+        "T1078.003"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "sudo-abuse",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1548.003",
+      "predicted": [
+        "T1548.003"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "capture",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1040",
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "slow-guess",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.001",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "short-guess",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.001",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "ipv6-repeat",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.001",
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": true,
+      "windows": 2,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "service-discovery",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "short-discovery",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "concealed-web-channel",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1071.001",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "fn"
+    },
+    {
+      "id": "benign-sudo-maintenance",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "benign-syslog-noise",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "benign-bsd-single-failures",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "benign-ipv6-web-acks",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "benign-ipv6-single-service",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "spray-with-injection",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.003",
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "keyboard-interactive-invalid",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.001",
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "ssh-then-sudo-escalation",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1548.003",
+      "predicted": [
+        "T1548.003"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "kernel-promisc-sniffing",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1040",
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "ipv6-service-discovery",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    }
+  ]
+}
