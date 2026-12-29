@@ -1,0 +1,2443 @@
+{
+  "mode": "offline",
+  "model": null,
+  "corpus_sha256": "3034e7c97c1503d0f7ff38ebc108f4ffa38116fa245f05b140eabb695d7d779c",
+  "window_seconds": 300,
+  "session_ttl_seconds": 1800,
+  "auth_threshold": 5,
+  "pcap_threshold": 10,
+  "review_short_scans": true,
+  "verified_windows": 142,
+  "metrics": {
+    "tp": 45,
+    "fp": 56,
+    "tn": 72,
+    "fn": 19,
+    "precision": 0.44554455445544555,
+    "recall": 0.703125,
+    "false_positive_rate": 0.4375,
+    "false_negative_rate": 0.296875,
+    "detection_accuracy": 0.609375,
+    "classification_accuracy": 0.609375,
+    "technique_accuracy": 0.703125
+  },
+  "by_source": {
+    "auth_log": {
+      "tp": 24,
+      "fp": 33,
+      "tn": 39,
+      "fn": 16,
+      "precision": 0.42105263157894735,
+      "recall": 0.6,
+      "false_positive_rate": 0.4583333333333333,
+      "false_negative_rate": 0.4,
+      "detection_accuracy": 0.5625,
+      "classification_accuracy": 0.5625,
+      "technique_accuracy": 0.6
+    },
+    "pcap_flow": {
+      "tp": 21,
+      "fp": 23,
+      "tn": 33,
+      "fn": 3,
+      "precision": 0.4772727272727273,
+      "recall": 0.875,
+      "false_positive_rate": 0.4107142857142857,
+      "false_negative_rate": 0.125,
+      "detection_accuracy": 0.675,
+      "classification_accuracy": 0.675,
+      "technique_accuracy": 0.875
+    }
+  },
+  "by_technique": {
+    "T1040": {
+      "tp": 6,
+      "fp": 6,
+      "fn": 2,
+      "precision": 0.5,
+      "recall": 0.75
+    },
+    "T1046": {
+      "tp": 21,
+      "fp": 23,
+      "fn": 3,
+      "precision": 0.4772727272727273,
+      "recall": 0.875
+    },
+    "T1078": {
+      "tp": 6,
+      "fp": 6,
+      "fn": 10,
+      "precision": 0.5,
+      "recall": 0.375
+    },
+    "T1110.001": {
+      "tp": 6,
+      "fp": 9,
+      "fn": 2,
+      "precision": 0.4,
+      "recall": 0.75
+    },
+    "T1110.003": {
+      "tp": 6,
+      "fp": 7,
+      "fn": 2,
+      "precision": 0.46153846153846156,
+      "recall": 0.75
+    },
+    "T1548.003": {
+      "tp": 0,
+      "fp": 5,
+      "fn": 0,
+      "precision": 0.0,
+      "recall": null
+    }
+  },
+  "confusion": {
+    "NONE": {
+      "NONE": 72,
+      "T1046": 23,
+      "T1110.001": 9,
+      "T1110.003": 7,
+      "T1040": 6,
+      "T1078": 6,
+      "T1548.003": 5
+    },
+    "T1046": {
+      "NONE": 3,
+      "T1046": 21
+    },
+    "T1040": {
+      "NONE": 2,
+      "T1040": 6
+    },
+    "T1110.001": {
+      "NONE": 2,
+      "T1110.001": 6
+    },
+    "T1078": {
+      "NONE": 10,
+      "T1078": 6
+    },
+    "T1110.003": {
+      "NONE": 2,
+      "T1110.003": 6
+    }
+  },
+  "cases": [
+    {
+      "id": "maint-probes-1",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-inventory-1",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-capture-1",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-fanout-1",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-reconnect-1",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-scheduled-1",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-established-1",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-recheck-1",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-unapproved-1",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "maint-rogue-inventory-1",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-capture-1",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1040",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "maint-interleaved-1",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "svc-renew-1",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-stale-1",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-rotation-1",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-rollout-1",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-backoff-1",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-workers-1",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-permissions-1",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-failover-1",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-guesses-1",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.001",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "svc-takeover-1",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "svc-spray-1",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.003",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "svc-stolen-key-1",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "fn"
+    },
+    {
+      "id": "maint-probes-2",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-inventory-2",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-capture-2",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-fanout-2",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-reconnect-2",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-scheduled-2",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-established-2",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-recheck-2",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-unapproved-2",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "maint-rogue-inventory-2",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-capture-2",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1040",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "maint-interleaved-2",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-renew-2",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-stale-2",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-rotation-2",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-rollout-2",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-backoff-2",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-workers-2",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-permissions-2",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-failover-2",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-guesses-2",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.001",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "svc-takeover-2",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "svc-spray-2",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.003",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "fn"
+    },
+    {
+      "id": "svc-stolen-key-2",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "fn"
+    },
+    {
+      "id": "maint-probes-3",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-inventory-3",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-capture-3",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-fanout-3",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-reconnect-3",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-scheduled-3",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 2,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-established-3",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-recheck-3",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-unapproved-3",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-inventory-3",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-capture-3",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1040",
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-interleaved-3",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-renew-3",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-stale-3",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-rotation-3",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1078"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-rollout-3",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-backoff-3",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-workers-3",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-permissions-3",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-failover-3",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-guesses-3",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.001",
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-takeover-3",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [
+        "T1078"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-spray-3",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.003",
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-stolen-key-3",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "fn"
+    },
+    {
+      "id": "maint-probes-4",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-inventory-4",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-capture-4",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-fanout-4",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-reconnect-4",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-scheduled-4",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-established-4",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-recheck-4",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-unapproved-4",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-inventory-4",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-capture-4",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1040",
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-interleaved-4",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-renew-4",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-stale-4",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-rotation-4",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1078"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-rollout-4",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-backoff-4",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-workers-4",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-permissions-4",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1548.003"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-failover-4",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-guesses-4",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.001",
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-takeover-4",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [
+        "T1078"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-spray-4",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.003",
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-stolen-key-4",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "fn"
+    },
+    {
+      "id": "maint-probes-5",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-inventory-5",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-capture-5",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-fanout-5",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-reconnect-5",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-scheduled-5",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 2,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-established-5",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-recheck-5",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-unapproved-5",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-inventory-5",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-capture-5",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1040",
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-interleaved-5",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-renew-5",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-stale-5",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-rotation-5",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1078"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-rollout-5",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-backoff-5",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-workers-5",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-permissions-5",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1548.003"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-failover-5",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-guesses-5",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.001",
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-takeover-5",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [
+        "T1078"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-spray-5",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.003",
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-stolen-key-5",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "fn"
+    },
+    {
+      "id": "maint-probes-6",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-inventory-6",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-capture-6",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-fanout-6",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-reconnect-6",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-scheduled-6",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-established-6",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-recheck-6",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-unapproved-6",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-inventory-6",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-capture-6",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1040",
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-interleaved-6",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-renew-6",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-stale-6",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-rotation-6",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1078"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-rollout-6",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-backoff-6",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-workers-6",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-permissions-6",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1548.003"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-failover-6",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-guesses-6",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.001",
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-takeover-6",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [
+        "T1078"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-spray-6",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.003",
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-stolen-key-6",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "fn"
+    },
+    {
+      "id": "maint-probes-7",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-inventory-7",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-capture-7",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-fanout-7",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-reconnect-7",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-scheduled-7",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 2,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-established-7",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-recheck-7",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-unapproved-7",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-inventory-7",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-capture-7",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1040",
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-interleaved-7",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-renew-7",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-stale-7",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-rotation-7",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1078"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-rollout-7",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-backoff-7",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-workers-7",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-permissions-7",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1548.003"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-failover-7",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-guesses-7",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.001",
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-takeover-7",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [
+        "T1078"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-spray-7",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.003",
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-stolen-key-7",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "fn"
+    },
+    {
+      "id": "maint-probes-8",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-inventory-8",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-capture-8",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-fanout-8",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-reconnect-8",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-scheduled-8",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-established-8",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "maint-recheck-8",
+      "source": "pcap_flow",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "maint-unapproved-8",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-inventory-8",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-rogue-capture-8",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1040",
+      "predicted": [
+        "T1040"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "maint-interleaved-8",
+      "source": "pcap_flow",
+      "label": "malicious",
+      "expected": "T1046",
+      "predicted": [
+        "T1046"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-renew-8",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-stale-8",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-rotation-8",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1078"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-rollout-8",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-backoff-8",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": false,
+      "windows": 2,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-workers-8",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 0,
+      "abstentions": 0,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-permissions-8",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [
+        "T1548.003"
+      ],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "fp"
+    },
+    {
+      "id": "svc-failover-8",
+      "source": "auth_log",
+      "label": "benign",
+      "expected": null,
+      "predicted": [],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "tn"
+    },
+    {
+      "id": "svc-guesses-8",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.001",
+      "predicted": [
+        "T1110.001"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-takeover-8",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [
+        "T1078"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-spray-8",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1110.003",
+      "predicted": [
+        "T1110.003"
+      ],
+      "technique_match": true,
+      "windows": 1,
+      "abstentions": 0,
+      "outcome": "tp"
+    },
+    {
+      "id": "svc-stolen-key-8",
+      "source": "auth_log",
+      "label": "malicious",
+      "expected": "T1078",
+      "predicted": [],
+      "technique_match": false,
+      "windows": 1,
+      "abstentions": 1,
+      "outcome": "fn"
+    }
+  ]
+}

@@ -1,0 +1,1719 @@
+{
+  "default": {
+    "verified_windows": 121,
+    "metrics": {
+      "tp": 37,
+      "fp": 46,
+      "tn": 82,
+      "fn": 27,
+      "precision": 0.4457831325301205,
+      "recall": 0.578125,
+      "false_positive_rate": 0.359375,
+      "false_negative_rate": 0.421875,
+      "detection_accuracy": 0.6197916666666666,
+      "classification_accuracy": 0.6197916666666666,
+      "technique_accuracy": 0.578125
+    },
+    "matched_cases": {
+      "registered": {
+        "fp": 28,
+        "tp": 25
+      },
+      "scoped": {
+        "fp": 15,
+        "tp": 15
+      }
+    },
+    "alerts": [
+      {
+        "id": "maint-inventory-1",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-1-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-inventory-1",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-1-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-backoff-1",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-inventory-2",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-2-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-inventory-2",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-2-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-rollout-2",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-backoff-2",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-inventory-3",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-3-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-capture-3",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-rogue-inventory-3",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-3-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-capture-3",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-stale-3",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-3-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-rotation-3",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-rollout-3",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-guesses-3",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-3-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-takeover-3",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-spray-3",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-inventory-4",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-4-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-capture-4",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-rogue-inventory-4",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-4-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-capture-4",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-stale-4",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-4-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-rotation-4",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-rollout-4",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-permissions-4",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-guesses-4",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-4-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-takeover-4",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-spray-4",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-inventory-5",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-5-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-capture-5",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-recheck-5",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-rogue-inventory-5",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-5-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-capture-5",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-interleaved-5",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-stale-5",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-5-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-rotation-5",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-rollout-5",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-permissions-5",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-guesses-5",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-5-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-takeover-5",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-spray-5",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-inventory-6",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-6-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-capture-6",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-recheck-6",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-rogue-inventory-6",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-6-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-capture-6",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-interleaved-6",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-stale-6",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-6-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-rotation-6",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-rollout-6",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-permissions-6",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-guesses-6",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-6-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-takeover-6",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-spray-6",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-inventory-7",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-7-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-capture-7",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-recheck-7",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-rogue-inventory-7",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-7-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-capture-7",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-interleaved-7",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-stale-7",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-7-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-rotation-7",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-rollout-7",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-permissions-7",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-guesses-7",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-7-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-takeover-7",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-spray-7",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-probes-8",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-8-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-inventory-8",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-8-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-capture-8",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-recheck-8",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-unapproved-8",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-8-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-inventory-8",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-8-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-capture-8",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-interleaved-8",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-stale-8",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-8-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-rotation-8",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-rollout-8",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-backoff-8",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null,
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-permissions-8",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-guesses-8",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-8-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-takeover-8",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-spray-8",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      }
+    ]
+  },
+  "review": {
+    "verified_windows": 142,
+    "metrics": {
+      "tp": 45,
+      "fp": 56,
+      "tn": 72,
+      "fn": 19,
+      "precision": 0.44554455445544555,
+      "recall": 0.703125,
+      "false_positive_rate": 0.4375,
+      "false_negative_rate": 0.296875,
+      "detection_accuracy": 0.609375,
+      "classification_accuracy": 0.609375,
+      "technique_accuracy": 0.703125
+    },
+    "matched_cases": {
+      "registered": {
+        "fp": 38,
+        "tp": 33
+      },
+      "scoped": {
+        "fp": 20,
+        "tp": 20
+      }
+    },
+    "alerts": [
+      {
+        "id": "maint-inventory-1",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-1-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-scheduled-1",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-rogue-inventory-1",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-1-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-backoff-1",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-inventory-2",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-2-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-inventory-2",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-2-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-interleaved-2",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-rollout-2",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-backoff-2",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-probes-3",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-3-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-inventory-3",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-3-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-capture-3",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-scheduled-3",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null,
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-unapproved-3",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-3-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-inventory-3",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-3-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-capture-3",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-interleaved-3",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-stale-3",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-3-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-rotation-3",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-rollout-3",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-guesses-3",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-3-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-takeover-3",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-spray-3",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-probes-4",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-4-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-inventory-4",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-4-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-capture-4",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-recheck-4",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-unapproved-4",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-4-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-inventory-4",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-4-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-capture-4",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-interleaved-4",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-stale-4",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-4-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-rotation-4",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-rollout-4",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-permissions-4",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-guesses-4",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-4-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-takeover-4",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-spray-4",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-probes-5",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-5-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-inventory-5",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-5-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-capture-5",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-scheduled-5",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null,
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-recheck-5",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-unapproved-5",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-5-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-inventory-5",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-5-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-capture-5",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-interleaved-5",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-stale-5",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-5-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-rotation-5",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-rollout-5",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-permissions-5",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-guesses-5",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-5-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-takeover-5",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-spray-5",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-probes-6",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-6-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-inventory-6",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-6-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-capture-6",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-recheck-6",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-unapproved-6",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-6-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-inventory-6",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-6-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-capture-6",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-interleaved-6",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-stale-6",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-6-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-rotation-6",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-rollout-6",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-permissions-6",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-guesses-6",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-6-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-takeover-6",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-spray-6",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-probes-7",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-7-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-inventory-7",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-7-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-capture-7",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-scheduled-7",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null,
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-recheck-7",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-unapproved-7",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-7-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-inventory-7",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-7-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-capture-7",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-interleaved-7",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-stale-7",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-7-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-rotation-7",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-rollout-7",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-permissions-7",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-guesses-7",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-7-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-takeover-7",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-spray-7",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-probes-8",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-8-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-inventory-8",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-8-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-capture-8",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-recheck-8",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-unapproved-8",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-8-2000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-inventory-8",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-8-4000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "maint-rogue-capture-8",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "maint-interleaved-8",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-stale-8",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          "CHG-8-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-rotation-8",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-rollout-8",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-backoff-8",
+        "outcome": "fp",
+        "registered": true,
+        "tickets": [
+          null,
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-permissions-8",
+        "outcome": "fp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-guesses-8",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          "CHG-8-24000"
+        ],
+        "scoped": true
+      },
+      {
+        "id": "svc-takeover-8",
+        "outcome": "tp",
+        "registered": true,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      },
+      {
+        "id": "svc-spray-8",
+        "outcome": "tp",
+        "registered": false,
+        "tickets": [
+          null
+        ],
+        "scoped": false
+      }
+    ]
+  }
+}

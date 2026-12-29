@@ -1,0 +1,74 @@
+[
+  {
+    "id": 1,
+    "benign": "intact",
+    "malicious": "intact",
+    "description": "Authorized execution versus misuse within the same verified execution."
+  },
+  {
+    "id": 2,
+    "benign": "intact",
+    "malicious": "wrong-operator",
+    "description": "The scheduler ran the approved job under a different operator."
+  },
+  {
+    "id": 3,
+    "benign": "intact",
+    "malicious": "wrong-build",
+    "description": "A verified operator launched an unapproved job revision."
+  },
+  {
+    "id": 4,
+    "benign": "intact",
+    "malicious": "wrong-session",
+    "description": "Individually valid identity and scheduler records refer to different sessions."
+  },
+  {
+    "id": 5,
+    "benign": "missing-id",
+    "malicious": "revoked-id",
+    "description": "Identity collection failed versus a revoked identity."
+  },
+  {
+    "id": 6,
+    "benign": "missing-job",
+    "malicious": "replayed-run",
+    "description": "Scheduler outage versus a run already consumed."
+  },
+  {
+    "id": 7,
+    "benign": "missing-endpoint",
+    "malicious": "wrong-event",
+    "description": "No collector evidence versus an unrelated endpoint event."
+  },
+  {
+    "id": 8,
+    "benign": "expired-id",
+    "malicious": "wrong-run",
+    "description": "A session ends exactly at the last event versus an unrelated execution ID."
+  },
+  {
+    "id": 9,
+    "benign": "intact",
+    "malicious": "bad-id-tag",
+    "description": "The identity assertion fails authentication."
+  },
+  {
+    "id": 10,
+    "benign": "intact",
+    "malicious": "bad-job-tag",
+    "description": "The scheduler assertion fails authentication."
+  },
+  {
+    "id": 11,
+    "benign": "intact",
+    "malicious": "wrong-target",
+    "description": "The scheduler names a different target."
+  },
+  {
+    "id": 12,
+    "benign": "intact",
+    "malicious": "intact",
+    "description": "A compromised operator session executes the approved build on the expected runner."
+  }
+]
