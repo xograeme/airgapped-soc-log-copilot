@@ -116,6 +116,7 @@ class _AggregationBucket:
     log_injection_detected: bool = False
     injection_sample_slots: set[int] = field(default_factory=set)
     next_evict_slot: int = 1
+    review_only: bool = False
     undated: bool = False
     first_us: int = 0
     last_us: int = 0
@@ -137,10 +138,13 @@ class _Observation:
     synthetic_year: bool = False
 
 
+SHORT_SCAN_MIN_PORTS = 5
+
+
 class _WindowBuffer:
     """Slide until the threshold is met, then finish that half-open window once."""
 
-    def __init__(self, threshold: int, seconds: int) -> None:
+    def __init__(self, threshold: int, seconds: int, *, review_short_scans: bool = False) -> None:
         if type(seconds) is not int or not 1 <= seconds <= 86400:
             raise ValueError("window_seconds must be between 1 and 86400")
         self.duration = seconds * 1_000_000
@@ -148,9 +152,39 @@ class _WindowBuffer:
         self.pending: dict[tuple[str, ...], deque[_Observation]] = {}
         self.active: dict[tuple[str, ...], _AggregationBucket] = {}
         self.buckets: list[_AggregationBucket] = []
+        # Only inspect records discarded by the primary detector. A review
+        # must never split or consume a normally qualifying window.
+        self.review = _WindowBuffer(SHORT_SCAN_MIN_PORTS, seconds) if review_short_scans else None
+        self.recent_ports: dict[tuple[str, ...], dict[int, int]] = {}
+
+    def _discard(self, key: tuple[str, ...], item: _Observation) -> None:
+        if self.review is not None and item.kind == EVENT_TCP_SYN_SCAN_PROBE:
+            # Keep sliding until distinct ports qualify. Retransmissions alone
+            # must not anchor a window that splits a later burst.
+            assert item.port is not None
+            ports = self.recent_ports.setdefault(key, {})
+            ports[item.port] = item.at
+            for port, last in list(ports.items()):
+                if item.at - last >= self.duration:
+                    del ports[port]
+            for bucket, probe in self.review.push(
+                key, item, can_start=len(ports) >= SHORT_SCAN_MIN_PORTS
+            ):
+                ports.clear()
+                bucket.review_only = True
+                _add_flow(bucket, probe)
+
+    def finish_flows(self) -> None:
+        if self.review is None:
+            return
+        for key, pending in self.pending.items():
+            for item in pending:
+                self._discard(key, item)
+        self.buckets.extend(self.review.buckets)
+        self.buckets.sort(key=lambda bucket: bucket.first_us)
 
     def push(
-        self, key: tuple[str, ...], event: _Observation
+        self, key: tuple[str, ...], event: _Observation, *, can_start: bool = True
     ) -> Iterable[tuple[_AggregationBucket, _Observation]]:
         current = self.active.get(key)
         if current is not None:
@@ -162,11 +196,17 @@ class _WindowBuffer:
 
         pending = self.pending.setdefault(key, deque())
         if pending and event.at < pending[-1].at:
-            pending.clear()  # Clock moved backwards. Never join unrelated intervals.
+            for item in pending:
+                self._discard(key, item)
+            pending.clear()
+            if self.review is not None:
+                self.recent_ports.pop(key, None)
+                self.review.active.pop(key, None)
+                self.review.pending.pop(key, None)
         while pending and event.at - pending[0].at >= self.duration:
-            pending.popleft()
+            self._discard(key, pending.popleft())
         pending.append(event)
-        if len(pending) < self.threshold:
+        if not can_start or len(pending) < self.threshold:
             return
 
         bucket = _AggregationBucket(
@@ -630,11 +670,12 @@ def _parse_tsv_lines(
     sanitizer: LogSanitizer,
     threshold: int,
     window_seconds: int = 300,
+    review_short_scans: bool = False,
 ) -> list[AnomalyWindow]:
     """Stream-parse tshark TSV lines into aggregated flow AnomalyWindows."""
     if type(threshold) is not int or threshold < 1:
         raise ValueError("threshold must be >= 1")
-    stream = _WindowBuffer(threshold, window_seconds)
+    stream = _WindowBuffer(threshold, window_seconds, review_short_scans=review_short_scans)
     injections = _InjectionTimes()
     header_cols: dict[str, int] | None = None
 
@@ -721,6 +762,7 @@ def _parse_tsv_lines(
         for bucket, item in stream.push(key, observation):
             _add_flow(bucket, item)
 
+    stream.finish_flows()
     injections.prepare()
     windows: list[AnomalyWindow] = []
     for bucket in stream.buckets:
@@ -738,6 +780,7 @@ def _parse_tsv_lines(
                 event_breakdown=bucket.event_breakdown,
                 dst_ports=sorted(bucket.dst_ports),
                 syn_port_count=len(bucket.syn_ports),
+                review_only=bucket.review_only,
                 sample_sanitized_lines=bucket.sample_sanitized_lines[:MAX_SAMPLE_LINES],
                 log_injection_detected=(
                     bucket.log_injection_detected
@@ -754,6 +797,7 @@ def parse_pcap_or_tsv(
     threshold: int = 10,
     fallback_tsv_path: Path | str | None = None,
     window_seconds: int = 300,
+    review_short_scans: bool = False,
 ) -> list[AnomalyWindow]:
     """Parse a tshark TSV export or .pcap capture into aggregated flow AnomalyWindows."""
     if type(threshold) is not int or threshold < 1:
@@ -783,11 +827,11 @@ def parse_pcap_or_tsv(
                     stacklevel=2,
                 )
                 with resolved_fallback.open("r", encoding="utf-8-sig", errors="replace") as handle:
-                    return _parse_tsv_lines(handle, sanitizer, threshold, window_seconds)
+                    return _parse_tsv_lines(handle, sanitizer, threshold, window_seconds, review_short_scans)
             raise RuntimeError(
                 f"tshark execution failed on {path} and no companion .tsv fallback found: {exc}"
             ) from exc
-        return _parse_tsv_lines(raw_text.splitlines(), sanitizer, threshold, window_seconds)
+        return _parse_tsv_lines(raw_text.splitlines(), sanitizer, threshold, window_seconds, review_short_scans)
 
     with path.open("r", encoding="utf-8-sig", errors="replace") as handle:
-        return _parse_tsv_lines(handle, sanitizer, threshold, window_seconds)
+        return _parse_tsv_lines(handle, sanitizer, threshold, window_seconds, review_short_scans)

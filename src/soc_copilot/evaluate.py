@@ -121,6 +121,7 @@ def evaluate(
     *,
     live: bool = False,
     threshold: int | None = None,
+    review_short_scans: bool = False,
 ) -> dict:
     if threshold is not None and (
         isinstance(threshold, bool)
@@ -145,6 +146,7 @@ def evaluate(
                 auth_log=source if auth else None,
                 pcap=None if auth else source,
                 threshold=threshold,
+                review_short_scans=review_short_scans,
                 config=cfg,
                 llm_client=client,
                 out_console=Console(quiet=True),
@@ -181,6 +183,7 @@ def evaluate(
         "session_ttl_seconds": cfg.session_ttl_seconds,
         "auth_threshold": threshold if threshold is not None else cfg.alert_threshold,
         "pcap_threshold": threshold if threshold is not None else max(10, cfg.alert_threshold),
+        **({"review_short_scans": True} if review_short_scans else {}),
         "verified_windows": total,
         "metrics": metrics(rows),
         "by_source": {
@@ -202,6 +205,7 @@ def main() -> None:
     parser.add_argument("--window-seconds", type=int, default=300)
     parser.add_argument("--session-ttl-seconds", type=int, default=1800)
     parser.add_argument("--alert-threshold", type=int, default=5)
+    parser.add_argument("--review-short-scans", action="store_true", help="Include monitor-only SYN reviews")
     parser.add_argument("--threshold", type=int, default=None, help="Override both auth and PCAP thresholds")
     parser.add_argument("--output", type=Path, default=None, help="Write JSON report to PATH")
     args = parser.parse_args()
@@ -211,7 +215,10 @@ def main() -> None:
             window_seconds=args.window_seconds, session_ttl_seconds=args.session_ttl_seconds,
             alert_threshold=args.alert_threshold,
         )
-        result = evaluate(args.cases, config, live=args.live, threshold=args.threshold)
+        result = evaluate(
+            args.cases, config, live=args.live, threshold=args.threshold,
+            review_short_scans=args.review_short_scans,
+        )
         rendered = json.dumps(result, indent=2)
         if args.output is not None:
             args.output.parent.mkdir(parents=True, exist_ok=True)

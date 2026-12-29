@@ -344,6 +344,7 @@ def run_pipeline(
     auth_log: Path | str | Sequence[Path | str] | None = None,
     pcap: Path | str | Sequence[Path | str] | None = None,
     threshold: int | None = None,
+    review_short_scans: bool = False,
     window_seconds: int | None = None,
     session_ttl_seconds: int | None = None,
     escalate_threshold: int | None = None,
@@ -407,6 +408,7 @@ def run_pipeline(
     for pcap_path in pcap_paths:
         windows.extend(parse_pcap_or_tsv(
             pcap_path, sanitizer, threshold=pcap_thresh, window_seconds=cfg.window_seconds,
+            review_short_scans=review_short_scans,
         ))
 
     if dry_run:
@@ -511,6 +513,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--window-seconds", type=int, help="Detection window in seconds (default 300)")
     parser.add_argument("--session-ttl-seconds", type=int, help="SSH attribution lifetime in seconds (default 1800)")
+    parser.add_argument(
+        "--review-short-scans", action="store_true",
+        help="Review otherwise unreported initial SYNs across five or more ports (monitor only)",
+    )
     parser.add_argument("--threshold", type=int, help="Minimum event count threshold")
     parser.add_argument(
         "--escalate-threshold",
@@ -547,6 +553,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             or args.export_md
             or args.window_seconds is not None
             or args.session_ttl_seconds is not None
+            or args.review_short_scans
             or args.threshold is not None
             or args.escalate_threshold is not None
             or args.model is not None
@@ -589,6 +596,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             auth_log=args.auth_log,
             pcap=args.pcap,
             threshold=args.threshold,
+            review_short_scans=args.review_short_scans,
             window_seconds=args.window_seconds,
             session_ttl_seconds=args.session_ttl_seconds,
             dry_run=args.dry_run,

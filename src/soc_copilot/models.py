@@ -84,6 +84,7 @@ class AnomalyWindow(WindowTiming):
     event_count: int = Field(..., ge=1)
     event_breakdown: dict[str, int] = Field(default_factory=dict)
     dst_ports: list[int] = Field(default_factory=list)
+    review_only: bool = Field(default=False, exclude_if=lambda value: not value)
     syn_port_count: int | None = Field(default=None, ge=0, le=65535)
     failed_user_count: int | None = Field(default=None, ge=0)
     login_after_failures: bool = False

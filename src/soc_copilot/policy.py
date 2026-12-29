@@ -354,7 +354,7 @@ def build_triage_brief(
     ):
         raise ValueError("escalate_threshold must be an integer between 1 and 10")
 
-    if degraded_inference or assessment.mitre_attack_id is None:
+    if window.review_only or degraded_inference or assessment.mitre_attack_id is None:
         action = "MONITOR_ONLY"
     elif action == "RATE_LIMIT_SSH" and not (
         window.source_type == "auth_log"
