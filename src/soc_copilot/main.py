@@ -19,6 +19,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from soc_copilot.analyst_context import AnalystNote, annotate, load_manifest
 from soc_copilot.core.config import AppConfig, load_config
 from soc_copilot.core.db_logger import AuditLogger
 from soc_copilot.core.llm_client import LocalLLMClient
@@ -118,10 +119,13 @@ def format_markdown_report(
     ollama_host: str = "http://127.0.0.1:11434",
     audit_run_id: str | None = None,
     audit_row_ids: Sequence[int] | None = None,
+    analyst_notes: Sequence[AnalystNote] | None = None,
 ) -> str:
     """Format TriageBriefs (or dry-run AnomalyWindows) and the token vault into Markdown."""
     if audit_row_ids is not None and len(audit_row_ids) != len(briefs):
         raise ValueError("audit_row_ids must have the same length as briefs")
+    if analyst_notes is not None and len(analyst_notes) != len(briefs):
+        raise ValueError("analyst_notes must have the same length as briefs")
     ts_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     safe_host = _escape_md_cell(ollama_host)
     safe_model = _escape_md_cell(model_name)
@@ -206,6 +210,9 @@ def format_markdown_report(
         if audit_row_ids is not None and idx - 1 < len(audit_row_ids):
             table_lines.append(f"| **Audit Row ID** | `{audit_row_ids[idx - 1]}` |")
         table_lines.append(f"| **Disposition** | `{brief.disposition}` |")
+        if analyst_notes is not None:
+            for label, value in analyst_notes[idx - 1].rows():
+                table_lines.append(f"| **{label}** | `{_escape_md_cell(value)}` |")
         if brief.first_seen:
             table_lines.append(f"| **Observation interval** | {_escape_md_cell(_interval(brief))} |")
         if brief.mitre_attack_id:
@@ -269,7 +276,9 @@ def _interval(brief: TriageBrief) -> str:
     return f"{brief.first_seen} to {brief.last_seen} ({basis}, window {brief.window_seconds}s)"
 
 
-def render_rich_brief(brief: TriageBrief, out_console: Console = console) -> None:
+def render_rich_brief(
+    brief: TriageBrief, out_console: Console = console, *, analyst_note: AnalystNote | None = None
+) -> None:
     """Render a TriageBrief to the terminal using Rich panels and tables."""
     if brief.log_injection_alert:
         out_console.print(
@@ -288,6 +297,9 @@ def render_rich_brief(brief: TriageBrief, out_console: Console = console) -> Non
     table.add_column("Field", style="bold")
     table.add_column("Value", overflow="fold")
     table.add_row("Disposition", brief.disposition)
+    if analyst_note is not None:
+        for label, value in analyst_note.rows():
+            table.add_row(label, Text(value))
     if brief.first_seen:
         table.add_row("Observation interval", escape(_interval(brief)))
     if brief.mitre_attack_id:
@@ -323,10 +335,12 @@ def _normalize_paths(item: Path | str | Sequence[Path | str] | None) -> list[Pat
     return [Path(p) for p in item]
 
 
-def _check_report_path(report: Path, db_path: Path, inputs: Sequence[Path]) -> None:
-    """Reject report destinations that alias source evidence or SQLite storage."""
+def _check_report_path(
+    report: Path, db_path: Path, inputs: Sequence[Path], *, role: str = "Report destination"
+) -> None:
+    """Keep the report, context, evidence and SQLite files distinct."""
     if report.is_symlink():
-        raise ValueError("Report destination must not be a symbolic link")
+        raise ValueError(f"{role} must not be a symbolic link")
     protected = list(inputs)
     for path in inputs:
         if path.suffix.lower() in {".pcap", ".pcapng"}:
@@ -336,7 +350,7 @@ def _check_report_path(report: Path, db_path: Path, inputs: Sequence[Path]) -> N
     destination = report.resolve()
     for path in protected:
         if destination == path.resolve() or (report.exists() and path.exists() and report.samefile(path)):
-            raise ValueError("Report destination conflicts with an input or the audit database")
+            raise ValueError(f"{role} conflicts with an input or the audit database")
 
 
 def run_pipeline(
@@ -350,6 +364,7 @@ def run_pipeline(
     escalate_threshold: int | None = None,
     dry_run: bool = False,
     export_md: Path | str | None = None,
+    analyst_context: Path | str | None = None,
     config: AppConfig | None = None,
     llm_client: TriageClient | None = None,
     db_logger: AuditLogger | None = None,
@@ -369,9 +384,19 @@ def run_pipeline(
         cfg = replace(cfg, session_ttl_seconds=session_ttl_seconds)
     auth_paths = _normalize_paths(auth_log)
     pcap_paths = _normalize_paths(pcap)
+    inputs = auth_paths + pcap_paths
+    db_path = Path(db_logger.db_path if db_logger is not None else cfg.db_path)
+    context_path = Path(analyst_context) if analyst_context is not None else None
+    notes: list[AnalystNote] | None = None
+    if context_path is not None:
+        if dry_run:
+            raise ValueError("Analyst context requires a triage report")
+        if str(context_path).startswith(("\\\\", "//")):
+            raise ValueError("Analyst context requires a local file")
+        _check_report_path(context_path, db_path, inputs, role="Analyst context")
+        inputs.append(context_path)
     if export_md is not None:
-        db_path = db_logger.db_path if db_logger is not None else cfg.db_path
-        _check_report_path(Path(export_md), Path(db_path), auth_paths + pcap_paths)
+        _check_report_path(Path(export_md), db_path, inputs)
     sanitizer = LogSanitizer()
     windows: list[AnomalyWindow] = []
 
@@ -397,6 +422,7 @@ def run_pipeline(
                 ollama_host=cfg.ollama_host,
                 audit_run_id=audit_run_id,
                 audit_row_ids=audit_row_ids,
+                analyst_notes=notes,
             ),
         )
 
@@ -475,8 +501,19 @@ def run_pipeline(
             )
         )
 
-    for brief in briefs:
-        render_rich_brief(brief, out_console=out_console)
+    # Read the optional context only after the complete run has been committed.
+    if context_path is not None:
+        manifest = load_manifest(context_path)
+        notes = [
+            annotate(win, sanitizer, manifest) if brief.mitre_attack_id
+            else AnalystNote("No classification. Ticket scope was not evaluated.")
+            for win, brief in audit_records
+        ]
+
+    for index, brief in enumerate(briefs):
+        render_rich_brief(
+            brief, out_console=out_console, analyst_note=notes[index] if notes is not None else None
+        )
 
     if degraded_count:
         out_console.print(
@@ -510,6 +547,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="extend",
         nargs="+",
         help="Path(s) to static tshark .tsv, .pcap, or .pcapng file(s)",
+    )
+    parser.add_argument(
+        "--analyst-context", type=Path, metavar="FILE",
+        help="Annotate triage reports with local JSON owner and change-ticket context",
     )
     parser.add_argument("--window-seconds", type=int, help="Detection window in seconds (default 300)")
     parser.add_argument("--session-ttl-seconds", type=int, help="SSH attribution lifetime in seconds (default 1800)")
@@ -550,6 +591,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             args.auth_log
             or args.pcap
             or args.dry_run
+            or args.analyst_context is not None
             or args.export_md
             or args.window_seconds is not None
             or args.session_ttl_seconds is not None
@@ -561,6 +603,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             parser.error("--verify-audit cannot be combined with triage input/export flags.")
     elif not args.auth_log and not args.pcap:
         parser.error("Provide at least one input via --auth-log or --pcap.")
+    if args.dry_run and args.analyst_context is not None:
+        parser.error("--analyst-context cannot be combined with --dry-run.")
     if args.window_seconds is not None and not 1 <= args.window_seconds <= 86400:
         parser.error("--window-seconds must be between 1 and 86400.")
     if args.session_ttl_seconds is not None and not 1 <= args.session_ttl_seconds <= 604800:
@@ -601,6 +645,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             session_ttl_seconds=args.session_ttl_seconds,
             dry_run=args.dry_run,
             export_md=args.export_md,
+            analyst_context=args.analyst_context,
             config=cfg,
         )
         return 0

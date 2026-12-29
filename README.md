@@ -29,6 +29,10 @@ Furthermore, passing raw untrusted logs to an LLM exposes the SOC to three criti
 3. **Loopback-Locked Structured Inference (`src/soc_copilot/core/config.py`, `src/soc_copilot/core/llm_client.py` — `CCCS ITSP.80.101`):** `AppConfig` enforces `ALLOWED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}` (rejecting credentials, paths, queries, fragments, whitespace, empty ports, and control characters), `LocalLLMClient` disables proxy/redirect egress (`trust_env=False`, `follow_redirects=False`), fences telemetry inside `<untrusted_telemetry>` XML tags with strictly $O(L)$ linear tag/comment/CDATA/homoglyph/`Cc`/`Mn` neutralization, constrains local Ollama (`temperature=0.0`, `stream=False`) to a nullable 8-technique `AllowedMitreID` Pydantic JSON schema (`src/soc_copilot/models.py`), and handles one bounded `<correction>` schema retry internally inside `assess_anomaly()`.
 4. **Triage policy and audit** (`policy.py`, `main.py`, `core/db_logger.py`) validate advisory commands and persist run-specific mappings and chained event records in one transaction before displaying results. Degraded assessments, successful-login-only windows and packet windows without multi-port SYN evidence always use `MONITOR_ONLY`. SSH rate limiting requires SSH failures on port 22. The live Markdown report includes the audit run ID and row IDs.
 
+### Optional analyst context
+
+Use `--analyst-context sample_data/analyst-context.json` with `--pcap sample_data/portscan_tshark.tsv` to see owner and change-ticket details in classified terminal and Markdown reports. Context is read after audit commit. A match never suppresses an alert or changes a recommendation. See the [file format and verification record](docs/analyst-context.md).
+
 ### Measuring detection quality
 
 Add `--review-short-scans` to triage or evaluation to review initial SYNs across at least five distinct destination ports for one source and destination within the detection window. Only probes outside ordinary qualifying windows are reconsidered. These additional alerts always use `MONITOR_ONLY`. See the [holdout results and false-positive tradeoff](docs/short-scan-review.md).
@@ -163,6 +167,7 @@ At least one of `--auth-log` or `--pcap` is required (except in standalone `--ve
 | `--model STR` | `OLLAMA_MODEL` (`llama3.1:latest`) | Override local Ollama model tag (non-empty string). |
 | `--db-path PATH` | `DB_PATH` (`soc_audit.db`) | Override SQLite audit database path for both triage runs and `--verify-audit` (bypasses unrelated `.env` inference config during `--verify-audit`). |
 | `--dry-run` | `False` | Sanitize and print `AnomalyWindow` JSON + local Token Vault without invoking Ollama or writing to SQLite. |
+| `--analyst-context FILE` | *(disabled)* | Show local owner and ticket context for triage only. |
 | `--export-md PATH` | *(disabled)* | Write a local-only report via a private temporary file and atomic replacement. Input files, companion TSVs, audit database files, sidecars and symbolic links cannot be report destinations. |
 | `--verify-audit` | `False` | Read-only verification of `DB_PATH` (or `--db-path`) schema, AU-9 triggers, and SHA-256 hash chain (exit `0`/`1`; cannot be combined with triage flags). |
 
